@@ -3,6 +3,7 @@ import { createAdminClient, getUserFromToken } from '../_shared/supabase.ts';
 import { stripe } from '../_shared/stripe.ts';
 import { membershipWeekStart } from '../_shared/membershipWeek.ts';
 import { notify, notifyMany } from '../_shared/notify.ts';
+import { runInBackground } from '../_shared/background.ts';
 
 const CANCELLATION_WINDOW_HOURS = 3;
 
@@ -192,32 +193,35 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Notify teacher + admins that a student left
-  const sessionName = (session as any).class_templates?.name ?? 'Class';
-  const { data: cancellingStudent } = booking.child_id
-    ? await adminClient.from('children').select('full_name').eq('id', booking.child_id).single()
-    : await adminClient.from('profiles').select('full_name').eq('id', booking.student_id).single();
-  const studentName = cancellingStudent?.full_name ?? 'A student';
+  // Notify teacher + admins that a student left. Sent after responding so
+  // the student isn't kept waiting on push notifications.
+  runInBackground('cancel-booking notifications', async () => {
+    const sessionName = (session as any).class_templates?.name ?? 'Class';
+    const { data: cancellingStudent } = booking.child_id
+      ? await adminClient.from('children').select('full_name').eq('id', booking.child_id).single()
+      : await adminClient.from('profiles').select('full_name').eq('id', booking.student_id).single();
+    const studentName = cancellingStudent?.full_name ?? 'A student';
 
-  const notifyIds = new Set<string>();
-  // Session teacher
-  if (session.teacher_id) notifyIds.add(session.teacher_id);
-  // All admins
-  const { data: admins } = await adminClient
-    .from('profiles')
-    .select('id')
-    .eq('role', 'admin');
-  for (const a of admins ?? []) notifyIds.add(a.id);
-  // Don't notify the person who cancelled (they already know)
-  notifyIds.delete(user.id);
-  const filteredIds = Array.from(notifyIds);
-  await notifyMany({
-    adminClient,
-    userIds: filteredIds,
-    type: 'class_left',
-    title: 'Student left class',
-    body: `${studentName} cancelled their booking for ${sessionName}.`,
-    data: { sessionId: booking.session_id },
+    const notifyIds = new Set<string>();
+    // Session teacher
+    if (session.teacher_id) notifyIds.add(session.teacher_id);
+    // All admins
+    const { data: admins } = await adminClient
+      .from('profiles')
+      .select('id')
+      .eq('role', 'admin');
+    for (const a of admins ?? []) notifyIds.add(a.id);
+    // Don't notify the person who cancelled (they already know)
+    notifyIds.delete(user.id);
+    const filteredIds = Array.from(notifyIds);
+    await notifyMany({
+      adminClient,
+      userIds: filteredIds,
+      type: 'class_left',
+      title: 'Student left class',
+      body: `${studentName} cancelled their booking for ${sessionName}.`,
+      data: { sessionId: booking.session_id },
+    });
   });
 
   // ── Track late cancellation (only for confirmed self-cancellations) ─────

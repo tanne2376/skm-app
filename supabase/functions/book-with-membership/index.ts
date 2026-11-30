@@ -1,7 +1,8 @@
-import { corsHeaders, corsResponse, jsonResponse, errorResponse } from '../_shared/cors.ts';
+import { corsResponse, jsonResponse, errorResponse } from '../_shared/cors.ts';
 import { createAdminClient, getUserFromToken } from '../_shared/supabase.ts';
 import { membershipWeekStart } from '../_shared/membershipWeek.ts';
 import { notify, notifyMany } from '../_shared/notify.ts';
+import { runInBackground } from '../_shared/background.ts';
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return corsResponse();
@@ -20,34 +21,41 @@ Deno.serve(async (req) => {
 
   const adminClient = createAdminClient();
 
-  // Check late cancellation block
-  const { data: isBlocked, error: blockedError } = await adminClient.rpc('is_user_booking_blocked', { p_user_id: user.id });
-  if (blockedError) return errorResponse('Failed to check booking eligibility', 500);
-  if (isBlocked) {
+  // The eligibility lookups don't depend on each other: run them together.
+  const [blockedResult, membershipResult, sessionResult] = await Promise.all([
+    adminClient.rpc('is_user_booking_blocked', { p_user_id: user.id }),
+    // Verify membership belongs to this user and is usable
+    // (cancelling memberships remain entitled to classes until period end)
+    adminClient
+      .from('memberships')
+      .select('*')
+      .eq('id', membership_id)
+      .eq('student_id', user.id)
+      .in('status', ['active', 'cancelling'])
+      .maybeSingle(),
+    adminClient
+      .from('class_sessions')
+      .select('session_date, start_time, teacher_id, capacity, class_templates(name, capacity, level)')
+      .eq('id', session_id)
+      .maybeSingle(),
+  ]);
+
+  if (blockedResult.error) return errorResponse('Failed to check booking eligibility', 500);
+  if (blockedResult.data) {
     return errorResponse('You are blocked from booking classes this month due to 3 or more late cancellations.', 403);
   }
 
-  // Verify membership belongs to this user and is usable
-  // (cancelling memberships remain entitled to classes until period end)
-  const { data: membership } = await adminClient
-    .from('memberships')
-    .select('*')
-    .eq('id', membership_id)
-    .eq('student_id', user.id)
-    .in('status', ['active', 'cancelling'])
-    .single();
-
+  if (membershipResult.error) return errorResponse('Failed to check membership', 500);
+  const membership = membershipResult.data;
   if (!membership) return errorResponse('Membership not found or inactive', 403);
+
+  if (sessionResult.error) return errorResponse('Failed to load session', 500);
+  const session = sessionResult.data as any;
+  if (!session) return errorResponse('Session not found', 404);
 
   // Kids classes take the child's kids membership; every other class takes the
   // account holder's own. The bookings trigger enforces the same.
-  const { data: sessionLevel } = await adminClient
-    .from('class_sessions')
-    .select('class_templates(level)')
-    .eq('id', session_id)
-    .single();
-  if (!sessionLevel) return errorResponse('Session not found', 404);
-  const isKidsClass = (sessionLevel as any).class_templates?.level === 'kids';
+  const isKidsClass = session.class_templates?.level === 'kids';
   if (isKidsClass) {
     if (!child_id || membership.tier !== 'kids' || membership.child_id !== child_id) {
       return errorResponse('Kids classes need an active kids membership for this child.', 403);
@@ -71,18 +79,9 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Check 2x/week quota
+  // Check 2x/week quota (legacy tier)
+  const weekStart = membershipWeekStart(session.session_date, session.start_time);
   if (membership.tier === 'two_per_week') {
-    // Get session date to compute membership week start
-    const { data: session } = await adminClient
-      .from('class_sessions')
-      .select('session_date, start_time')
-      .eq('id', session_id)
-      .single();
-    if (!session) return errorResponse('Session not found', 404);
-
-    const weekStart = membershipWeekStart(session.session_date, session.start_time);
-
     const { count } = await adminClient
       .from('membership_weekly_usage')
       .select('id', { count: 'exact', head: true })
@@ -105,7 +104,7 @@ Deno.serve(async (req) => {
       payment_method: 'membership',
       payment_status: 'paid',
     })
-    .select()
+    .select('id')
     .single();
 
   if (bookingError) {
@@ -117,15 +116,8 @@ Deno.serve(async (req) => {
     throw bookingError;
   }
 
-  // Record weekly usage
-  const { data: sessionForUsage } = await adminClient
-    .from('class_sessions')
-    .select('session_date, start_time')
-    .eq('id', session_id)
-    .single();
-
-  if (sessionForUsage && membership.tier === 'two_per_week') {
-    const weekStart = membershipWeekStart(sessionForUsage.session_date, sessionForUsage.start_time);
+  // Record weekly usage (part of the booking, so it isn't deferred)
+  if (membership.tier === 'two_per_week') {
     await adminClient.from('membership_weekly_usage').insert({
       membership_id,
       student_id: user.id,
@@ -134,22 +126,19 @@ Deno.serve(async (req) => {
     });
   }
 
-  // Notify teacher + admins: student joined
-  const { data: sessionDetails } = await adminClient
-    .from('class_sessions')
-    .select('session_date, teacher_id, capacity, class_templates(name, capacity)')
-    .eq('id', session_id)
-    .single();
+  // The booking is done: tell teacher + admins after responding, so the
+  // student isn't kept waiting on push notifications.
+  runInBackground('book-with-membership notifications', async () => {
+    const [{ data: studentProfile }, { data: admins }] = await Promise.all([
+      child_id
+        ? adminClient.from('children').select('full_name').eq('id', child_id).single()
+        : adminClient.from('profiles').select('full_name').eq('id', user.id).single(),
+      adminClient.from('profiles').select('id').eq('role', 'admin'),
+    ]);
 
-  if (sessionDetails) {
-    const { data: studentProfile } = child_id
-      ? await adminClient.from('children').select('full_name').eq('id', child_id).single()
-      : await adminClient.from('profiles').select('full_name').eq('id', user.id).single();
-
-    const sessionName = (sessionDetails as any).class_templates?.name ?? 'Class';
+    const sessionName = session.class_templates?.name ?? 'Class';
     const notifyIds: string[] = [];
-    if ((sessionDetails as any).teacher_id) notifyIds.push((sessionDetails as any).teacher_id);
-    const { data: admins } = await adminClient.from('profiles').select('id').eq('role', 'admin');
+    if (session.teacher_id) notifyIds.push(session.teacher_id);
     for (const a of admins ?? []) {
       if (!notifyIds.includes(a.id)) notifyIds.push(a.id);
     }
@@ -159,28 +148,28 @@ Deno.serve(async (req) => {
       userIds: notifyIds,
       type: 'class_joined',
       title: 'Student joined class',
-      body: `${studentProfile?.full_name ?? 'A student'} booked ${sessionName} on ${sessionDetails.session_date}.`,
+      body: `${studentProfile?.full_name ?? 'A student'} booked ${sessionName} on ${session.session_date}.`,
       data: { sessionId: session_id },
     });
 
     // Check if class is now full
-    const effectiveCapacity = (sessionDetails as any).capacity ?? (sessionDetails as any).class_templates?.capacity ?? 20;
+    const effectiveCapacity = session.capacity ?? session.class_templates?.capacity ?? 20;
     const { count: confirmedCount } = await adminClient
       .from('bookings')
       .select('id', { count: 'exact', head: true })
       .eq('session_id', session_id)
       .eq('status', 'confirmed');
-    if (confirmedCount !== null && confirmedCount >= effectiveCapacity && (sessionDetails as any).teacher_id) {
+    if (confirmedCount !== null && confirmedCount >= effectiveCapacity && session.teacher_id) {
       await notify({
         adminClient,
-        userId: (sessionDetails as any).teacher_id,
+        userId: session.teacher_id,
         type: 'class_full',
         title: 'Class is full',
-        body: `${sessionName} on ${sessionDetails.session_date} has reached capacity (${effectiveCapacity}).`,
+        body: `${sessionName} on ${session.session_date} has reached capacity (${effectiveCapacity}).`,
         data: { sessionId: session_id },
       });
     }
-  }
+  });
 
   return jsonResponse({ booking_id: booking.id });
 });

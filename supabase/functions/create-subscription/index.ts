@@ -30,42 +30,42 @@ Deno.serve(async (req) => {
 
   const adminClient = createAdminClient();
 
-  let childName: string | null = null;
-  if (childId) {
-    const { data: child } = await adminClient
-      .from('children')
-      .select('full_name')
-      .eq('id', childId)
-      .eq('parent_id', user.id)
-      .maybeSingle();
-    if (!child) return errorResponse('Child not found on this account.', 404);
-    childName = child.full_name;
-  }
-
-  // Block if this person already has a membership (one adult membership per
-  // account, one kids membership per child)
+  // These lookups don't depend on each other: run them together.
   let existingQuery = adminClient
     .from('memberships')
     .select('id')
     .eq('student_id', user.id)
     .in('status', ['active', 'cancelling', 'past_due']);
   existingQuery = childId ? existingQuery.eq('child_id', childId) : existingQuery.is('child_id', null);
-  const { data: existing } = await existingQuery.maybeSingle();
+  const [childResult, existingResult, profileResult] = await Promise.all([
+    childId
+      ? adminClient.from('children').select('full_name').eq('id', childId).eq('parent_id', user.id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    existingQuery.maybeSingle(),
+    adminClient.from('profiles').select('stripe_customer_id').eq('id', user.id).single(),
+  ]);
 
-  if (existing) {
+  let childName: string | null = null;
+  if (childId) {
+    if (childResult.error) return errorResponse('Could not check this child.', 500);
+    if (!childResult.data) return errorResponse('Child not found on this account.', 404);
+    childName = childResult.data.full_name;
+  }
+
+  // Block if this person already has a membership (one adult membership per
+  // account, one kids membership per child)
+  if (existingResult.error) return errorResponse('Could not check existing memberships.', 500);
+  if (existingResult.data) {
     return errorResponse(
       childId ? `${childName} already has an active kids membership.` : 'You already have an active membership.',
       409,
     );
   }
 
-  // Get or create Stripe customer
-  const { data: profile } = await adminClient
-    .from('profiles')
-    .select('stripe_customer_id')
-    .eq('id', user.id)
-    .single();
+  if (profileResult.error) return errorResponse('Could not load your profile.', 500);
+  const profile = profileResult.data;
 
+  // Get or create Stripe customer
   let customerId: string;
   if (profile?.stripe_customer_id) {
     customerId = profile.stripe_customer_id;
@@ -81,12 +81,30 @@ Deno.serve(async (req) => {
       .eq('id', user.id);
   }
 
+  // Ephemeral key required by PaymentSheet to manage saved payment methods.
+  // It only needs the customer, so create it alongside everything below.
+  const ephemeralKeyPromise = stripe.ephemeralKeys.create(
+    { customer: customerId },
+    { apiVersion: '2025-03-31.basil' },
+  );
+  // Don't report it unhandled if we return early; it's awaited at the end.
+  ephemeralKeyPromise.catch(() => {});
+
+  // An existing customer may have a subscription in flight or invoice items
+  // left from an abandoned attempt; a brand-new customer has neither.
+  const isExistingCustomer = !!profile?.stripe_customer_id;
+  const [subs, pendingItems] = isExistingCustomer
+    ? await Promise.all([
+      stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }),
+      stripe.invoiceItems.list({ customer: customerId, pending: true }),
+    ])
+    : [null, null];
+
   // A paid subscription only gets its membership row when the webhook lands.
   // Until then the check above can't see it, so check Stripe too: a second
   // purchase for the same person would be charged but then rejected.
-  if (profile?.stripe_customer_id) {
+  if (subs) {
     const adultPrices = [Deno.env.get('STRIPE_PRICE_TWO_PER_WEEK'), Deno.env.get('STRIPE_PRICE_UNLIMITED')];
-    const subs = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 });
     const inFlight = subs.data.some((sub: any) =>
       ['active', 'trialing', 'past_due'].includes(sub.status)
       && (childId
@@ -107,24 +125,20 @@ Deno.serve(async (req) => {
     return errorResponse('This membership is not available yet.', 500);
   }
 
-  // Clean up any pending invoice items left from previous failed attempts
-  const pendingItems = await stripe.invoiceItems.list({
-    customer: customerId,
-    pending: true,
-  });
-  for (const item of pendingItems.data) {
-    await stripe.invoiceItems.del(item.id);
-  }
-
-  // Add a one-time invoice item so the first invoice charges the full monthly
-  // amount immediately (the subscription itself won't prorate because we set
-  // proration_behavior to 'none').
-  await stripe.invoiceItems.create({
-    customer: customerId,
-    amount,
-    currency: 'gbp',
-    description: `SKM ${label} — first month`,
-  });
+  // Clean up any pending invoice items left from previous failed attempts,
+  // and add a one-time invoice item so the first invoice charges the full
+  // monthly amount immediately (the subscription itself won't prorate because
+  // we set proration_behavior to 'none'). The deletes only touch the items
+  // listed above, so the new item can be created at the same time.
+  await Promise.all([
+    ...(pendingItems?.data ?? []).map((item: any) => stripe.invoiceItems.del(item.id)),
+    stripe.invoiceItems.create({
+      customer: customerId,
+      amount,
+      currency: 'gbp',
+      description: `SKM ${label} — first month`,
+    }),
+  ]);
 
   // Create subscription with billing anchored to the 1st of every month.
   // proration_behavior 'none' means no prorated charge for the partial first
@@ -150,11 +164,7 @@ Deno.serve(async (req) => {
     return errorResponse('Failed to initialise payment for membership.', 500);
   }
 
-  // Ephemeral key required by PaymentSheet to manage saved payment methods
-  const ephemeralKey = await stripe.ephemeralKeys.create(
-    { customer: customerId },
-    { apiVersion: '2025-03-31.basil' },
-  );
+  const ephemeralKey = await ephemeralKeyPromise;
 
   return jsonResponse({
     subscriptionId: subscription.id,
