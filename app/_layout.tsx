@@ -23,7 +23,7 @@ const queryClient = new QueryClient({
 const stripePublishableKey = process.env.EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 
 function AuthGuard() {
-  const { session, isLoading, isPasswordRecovery, isEmailVerified } = useAuth();
+  const { session, isLoading, isPasswordRecovery } = useAuth();
   const waiversQuery = useMyWaivers();
   const segments = useSegments();
   const router = useRouter();
@@ -38,26 +38,12 @@ function AuthGuard() {
     }
 
     const inAuthGroup = segments[0] === '(auth)';
-    const onVerifyEmail = inAuthGroup && segments[1] === 'verify-email';
     const onWaiver = segments[0] === 'waiver';
     const onSignWaiver = segments[0] === 'sign-waiver';
-
-    // If the user signs out while on verify-email, redirect to login
-    if (!session && onVerifyEmail) {
-      router.replace('/(auth)/login');
-      return;
-    }
 
     // Signed out from a waiver screen: back to guest browsing.
     if (!session && (onWaiver || onSignWaiver)) {
       router.replace('/(app)/home');
-      return;
-    }
-
-    // Signed in but email not yet verified: keep them on verify-email until they confirm.
-    // Edge functions reject unverified users with non-2xx errors; gating here avoids those.
-    if (session && !isEmailVerified) {
-      if (!onVerifyEmail) router.replace('/(auth)/verify-email');
       return;
     }
 
@@ -77,7 +63,7 @@ function AuthGuard() {
       // redirect to login on tap via useRequireAuth.
       if (inAuthGroup) router.replace('/(app)/home');
     }
-  }, [session, isLoading, isPasswordRecovery, isEmailVerified, segments, waiversQuery.isPending, waiversQuery.data]);
+  }, [session, isLoading, isPasswordRecovery, segments, waiversQuery.isPending, waiversQuery.data]);
 
   return null;
 }
@@ -96,8 +82,8 @@ async function handleAuthDeepLink(url: string) {
   const type = params.get('type');
   if (!accessToken || !refreshToken) return;
 
-  // Only accept known auth flow types
-  if (type !== 'recovery' && type !== 'signup') return;
+  // Only password recovery links carry tokens into the app
+  if (type !== 'recovery') return;
 
   const { error } = await supabase.auth.setSession({
     access_token: accessToken,

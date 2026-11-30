@@ -16,12 +16,12 @@ export type WaiverInput = Pick<
  * (child_id null) plus one per child. Empty until they've signed anything.
  */
 export function useMyWaivers() {
-  const { session, isEmailVerified } = useAuth();
+  const { session } = useAuth();
   const userId = session?.user.id;
 
   return useQuery<Waiver[]>({
     queryKey: ['waivers', userId],
-    enabled: !!userId && isEmailVerified,
+    enabled: !!userId,
     staleTime: Infinity, // rows are immutable; only signing changes this
     queryFn: async () => {
       const { data, error } = await supabase
