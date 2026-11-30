@@ -125,20 +125,22 @@ Deno.serve(async (req) => {
     return errorResponse('This membership is not available yet.', 500);
   }
 
-  // Clean up any pending invoice items left from previous failed attempts,
-  // and add a one-time invoice item so the first invoice charges the full
-  // monthly amount immediately (the subscription itself won't prorate because
-  // we set proration_behavior to 'none'). The deletes only touch the items
-  // listed above, so the new item can be created at the same time.
-  await Promise.all([
-    ...(pendingItems?.data ?? []).map((item: any) => stripe.invoiceItems.del(item.id)),
-    stripe.invoiceItems.create({
-      customer: customerId,
-      amount,
-      currency: 'gbp',
-      description: `SKM ${label} — first month`,
-    }),
-  ]);
+  // Clean up any pending invoice items left from previous failed attempts.
+  // Finish this before adding the new charge: if a delete fails, we stop
+  // without leaving a fresh first-month item pending on the customer.
+  if (pendingItems?.data.length) {
+    await Promise.all(pendingItems.data.map((item: any) => stripe.invoiceItems.del(item.id)));
+  }
+
+  // Add a one-time invoice item so the first invoice charges the full monthly
+  // amount immediately (the subscription itself won't prorate because we set
+  // proration_behavior to 'none').
+  await stripe.invoiceItems.create({
+    customer: customerId,
+    amount,
+    currency: 'gbp',
+    description: `SKM ${label} — first month`,
+  });
 
   // Create subscription with billing anchored to the 1st of every month.
   // proration_behavior 'none' means no prorated charge for the partial first
