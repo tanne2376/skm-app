@@ -5,7 +5,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   name: 'Switch-Kick Mafia',
   slug: 'switch-kick-mafia',
   owner: 'bt439',
-  version: '1.1.1',
+  version: '1.1.2',
   // Scope OTA updates to binaries with matching native code (e.g. react-native-svg).
   runtimeVersion: { policy: 'fingerprint' },
   // EAS Update endpoint. Builds made without this can't receive OTA updates at all.
@@ -20,7 +20,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: false,
     bundleIdentifier: 'com.switchkickmafia.app',
-    buildNumber: '8',
+    buildNumber: '9',
     infoPlist: {
       ITSAppUsesNonExemptEncryption: false,
       NSCameraUsageDescription: 'Used to scan your payment card when adding it to checkout.',
@@ -28,7 +28,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: 'com.switchkickmafia.app',
-    versionCode: 4,
+    versionCode: 5,
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
       backgroundColor: '#0A0A0A',
