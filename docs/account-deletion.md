@@ -4,7 +4,7 @@ title: Account Deletion
 
 # Request Account Deletion
 
-You can delete your Switch-Kick Mafia account at any time, directly from the app or by emailing us.
+You can delete your Switch-Kick Mafia account at any time, directly from the app or by asking Jamie or Bams at the gym.
 
 ## Delete from the app
 

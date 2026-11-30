@@ -47,12 +47,9 @@ export default function RegisterScreen() {
 
     setIsLoading(true);
     try {
+      // Email confirmation is off, so signUp signs the user straight in and
+      // AuthGuard routes them on to the waiver screen.
       await signUp(email.trim().toLowerCase(), password, fullName.trim(), phone.trim() || undefined, children);
-      Alert.alert(
-        'Check your email',
-        'We sent you a verification link. Click it to activate your account.',
-        [{ text: 'OK', onPress: () => router.replace('/(auth)/login') }],
-      );
     } catch (err) {
       Alert.alert('Registration failed', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -127,7 +124,7 @@ export default function RegisterScreen() {
 
         <Text style={styles.label}>Children (optional)</Text>
         <Text style={styles.hint}>
-          Training with your kids, or signing up for them? Add each child here. You’ll sign their waivers after verifying your email.
+          Training with your kids, or signing up for them? Add each child here. You’ll sign their waivers next.
         </Text>
         {children.map((c, i) => (
           <View key={`${c.full_name}-${i}`} style={styles.childRow}>

@@ -9,7 +9,7 @@ import { useChildren } from './useChildren';
 import { useMyWaivers } from './useWaiver';
 import { isMembershipUsable, useKidsMemberships } from './useActiveMembership';
 import { useBookChild, useCancelBooking, useClaimWaitlistSpot } from './useBookSession';
-import { useCreateCashMembership, useCreateSubscription } from './useCreateSubscription';
+import { useCreateSubscription } from './useCreateSubscription';
 
 const CLAIM_WINDOW_MS = 60 * 60 * 1000;
 
@@ -42,9 +42,8 @@ export function useKidsClassActions({ isBlockedFromBooking, lateCancelCount }: O
   const cancelBooking = useCancelBooking();
   const claimSpot = useClaimWaitlistSpot();
   const createSubscription = useCreateSubscription();
-  const createCashMembership = useCreateCashMembership();
   const isMutating = bookChild.isPending || cancelBooking.isPending || claimSpot.isPending
-    || createSubscription.isPending || createCashMembership.isPending;
+    || createSubscription.isPending;
   // Until all three load, a child's state can't be known.
   const ready = !!children && !!waivers && !!kidsMemberships;
 
@@ -119,7 +118,6 @@ export function useKidsClassActions({ isBlockedFromBooking, lateCancelCount }: O
       `Kids classes are booked with a kids membership: ${price}/month for ${child.full_name}, unlimited kids classes.`,
       [
         { text: 'Not Now', style: 'cancel' },
-        { text: 'Pay with Cash', onPress: () => createCashMembership.mutate({ tier: 'kids', childId: child.id }, onActive) },
         { text: `Subscribe — ${price}/mo`, onPress: () => createSubscription.mutate({ tier: 'kids', childId: child.id }, onActive) },
       ],
     );

@@ -28,7 +28,6 @@ jest.mock('../../hooks/useBookSession', () => ({
 }));
 jest.mock('../../hooks/useCreateSubscription', () => ({
   useCreateSubscription: () => mockMutation,
-  useCreateCashMembership: () => mockMutation,
 }));
 
 import { useKidsClassActions } from '../../hooks/useKidsClassActions';
