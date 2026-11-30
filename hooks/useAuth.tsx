@@ -21,7 +21,8 @@ interface AuthContextType {
   isEmailVerified: boolean;
   clearPasswordRecovery: () => void;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string, fullName: string, phone?: string, children?: NewChild[]) => Promise<void>;
+  /** Resolves true when sign-up also signed the user in (email confirmation off). */
+  signUp: (email: string, password: string, fullName: string, phone?: string, children?: NewChild[]) => Promise<boolean>;
   signOut: () => Promise<void>;
 }
 
@@ -106,7 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signUp = async (email: string, password: string, fullName: string, phone?: string, children: NewChild[] = []) => {
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
@@ -117,6 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
     });
     if (error) throw error;
+    return !!data.session;
   };
 
   const signOut = async () => {

@@ -46,14 +46,25 @@ export default function RegisterScreen() {
     }
 
     setIsLoading(true);
+    let signedIn = false;
     try {
-      // Email confirmation is off, so signUp signs the user straight in and
-      // AuthGuard routes them on to the waiver screen.
-      await signUp(email.trim().toLowerCase(), password, fullName.trim(), phone.trim() || undefined, children);
+      // Email confirmation is off, so signUp normally signs the user straight
+      // in and AuthGuard routes them on to the waiver screen.
+      signedIn = await signUp(email.trim().toLowerCase(), password, fullName.trim(), phone.trim() || undefined, children);
+      if (!signedIn) {
+        // Confirmation switched back on in Supabase: no session until they verify.
+        Alert.alert(
+          'Check your email',
+          'We sent you a verification link. Click it to activate your account.',
+          [{ text: 'OK', onPress: () => router.replace('/(auth)/login') }],
+        );
+      }
     } catch (err) {
       Alert.alert('Registration failed', err instanceof Error ? err.message : 'Please try again.');
     } finally {
-      setIsLoading(false);
+      // Once signed in, stay busy until AuthGuard navigates away, so the form
+      // can't be submitted twice while the waiver lookup runs.
+      if (!signedIn) setIsLoading(false);
     }
   }
 
