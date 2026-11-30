@@ -10,7 +10,7 @@ import { router } from 'expo-router';
 import { useActiveMembership, useKidsMemberships } from '@/hooks/useActiveMembership';
 import { useChildren } from '@/hooks/useChildren';
 import {
-  useCreateSubscription, useCreateCashMembership, useCancelSubscription, useResumeSubscription, NewMembership,
+  useCreateSubscription, useCancelSubscription, useResumeSubscription, NewMembership,
 } from '@/hooks/useCreateSubscription';
 import { useActiveBlock } from '@/hooks/useActiveBlock';
 import { useBlockTemplates } from '@/hooks/useBlockTemplates';
@@ -24,13 +24,12 @@ export default function MembershipScreen() {
   const requireAuth = useRequireAuth();
   const { data: membership, refetch } = useActiveMembership();
   const createSubscription = useCreateSubscription();
-  const createCashMembership = useCreateCashMembership();
   const cancelSubscription = useCancelSubscription();
   const resumeSubscription = useResumeSubscription();
   const { data: kidsMemberships, refetch: refetchKids } = useKidsMemberships();
   const { data: children } = useChildren();
   // What's being started: tier plus child for a kids membership.
-  const [selecting, setSelecting] = useState<(NewMembership & { method: 'stripe' | 'cash' }) | null>(null);
+  const [selecting, setSelecting] = useState<NewMembership | null>(null);
 
   const { data: block, refetch: refetchBlock } = useActiveBlock();
   const { data: blockTemplates } = useBlockTemplates({ activeOnly: true });
@@ -59,30 +58,8 @@ export default function MembershipScreen() {
           {
             text: 'Confirm',
             onPress: () => {
-              setSelecting({ ...m, method: 'stripe' });
+              setSelecting(m);
               createSubscription.mutate(m, {
-                onSettled: () => setSelecting(null),
-                onSuccess: refetchAll,
-              });
-            },
-          },
-        ],
-      );
-    });
-  }
-
-  function handlePayCash(m: NewMembership) {
-    requireAuth(() => {
-      Alert.alert(
-        `Pay with Cash — ${membershipName(m)}`,
-        `The membership activates immediately. You have 72 hours to pay ${formatGBP(MEMBERSHIP_PRICES_PENCE[m.tier])} in cash to a class leader, or it will be paused until paid. Continue?`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Activate',
-            onPress: () => {
-              setSelecting({ ...m, method: 'cash' });
-              createCashMembership.mutate(m, {
                 onSettled: () => setSelecting(null),
                 onSuccess: refetchAll,
               });
@@ -111,8 +88,8 @@ export default function MembershipScreen() {
     );
   }
 
-  const isSelecting = (m: NewMembership, method: 'stripe' | 'cash') =>
-    selecting?.method === method && selecting.tier === m.tier && selecting.childId === m.childId;
+  const isSelecting = (m: NewMembership) =>
+    selecting?.tier === m.tier && selecting.childId === m.childId;
 
   function handleBuyBlockStripe(t: BlockTemplate) {
     requireAuth(() => {
@@ -207,9 +184,7 @@ export default function MembershipScreen() {
                 'Cancel anytime',
               ]}
               onSubscribe={() => handleSubscribe({ tier: 'unlimited' })}
-              onPayCash={() => handlePayCash({ tier: 'unlimited' })}
-              subscribeLoading={isSelecting({ tier: 'unlimited' }, 'stripe')}
-              cashLoading={isSelecting({ tier: 'unlimited' }, 'cash')}
+              subscribeLoading={isSelecting({ tier: 'unlimited' })}
               disabled={!!selecting}
             />
           </>
@@ -240,9 +215,7 @@ export default function MembershipScreen() {
                 key={child.id}
                 child={child}
                 onSubscribe={() => handleSubscribe(m)}
-                onPayCash={() => handlePayCash(m)}
-                subscribeLoading={isSelecting(m, 'stripe')}
-                cashLoading={isSelecting(m, 'cash')}
+                subscribeLoading={isSelecting(m)}
                 disabled={!!selecting}
               />
             );
@@ -379,16 +352,12 @@ function ActiveMembershipCard({
 function KidsTierCard({
   child,
   onSubscribe,
-  onPayCash,
   subscribeLoading,
-  cashLoading,
   disabled,
 }: {
   child: Child;
   onSubscribe: () => void;
-  onPayCash: () => void;
   subscribeLoading: boolean;
-  cashLoading: boolean;
   disabled: boolean;
 }) {
   return (
@@ -404,9 +373,6 @@ function KidsTierCard({
         style={styles.tierButton}
       >
         {`Subscribe — ${formatGBP(MEMBERSHIP_PRICES_PENCE.kids)}/month`}
-      </Button>
-      <Button variant="ghost" size="md" onPress={onPayCash} loading={cashLoading} disabled={disabled}>
-        Pay with Cash
       </Button>
     </Card>
   );
@@ -536,9 +502,7 @@ function TierCard({
   perks,
   highlighted = false,
   onSubscribe,
-  onPayCash,
   subscribeLoading,
-  cashLoading,
   disabled,
 }: {
   title: string;
@@ -546,9 +510,7 @@ function TierCard({
   perks: string[];
   highlighted?: boolean;
   onSubscribe: () => void;
-  onPayCash: () => void;
   subscribeLoading: boolean;
-  cashLoading: boolean;
   disabled: boolean;
 }) {
   return (
@@ -574,15 +536,6 @@ function TierCard({
         style={styles.tierButton}
       >
         Subscribe
-      </Button>
-      <Button
-        variant="ghost"
-        size="md"
-        onPress={onPayCash}
-        loading={cashLoading}
-        disabled={disabled}
-      >
-        Pay with Cash
       </Button>
     </Card>
   );

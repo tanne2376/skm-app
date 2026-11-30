@@ -112,5 +112,5 @@ where appropriate, notify you in the App.
 
 ## 10. Contact
 
-For privacy questions or to exercise your rights, email
-[support@switchkickmafia.com](mailto:support@switchkickmafia.com).
+For privacy questions or to exercise your rights, speak to Jamie or Bams
+in person at any class.
