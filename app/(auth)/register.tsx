@@ -48,14 +48,13 @@ export default function RegisterScreen() {
     setIsLoading(true);
     let signedIn = false;
     try {
-      // Email confirmation is off, so signUp normally signs the user straight
-      // in and AuthGuard routes them on to the waiver screen.
+      // signUp signs the user straight in and AuthGuard routes them on to the
+      // waiver screen. Without a session, fall back to the login screen.
       signedIn = await signUp(email.trim().toLowerCase(), password, fullName.trim(), phone.trim() || undefined, children);
       if (!signedIn) {
-        // Confirmation switched back on in Supabase: no session until they verify.
         Alert.alert(
-          'Check your email',
-          'We sent you a verification link. Click it to activate your account.',
+          'Account created',
+          'Please sign in to continue.',
           [{ text: 'OK', onPress: () => router.replace('/(auth)/login') }],
         );
       }

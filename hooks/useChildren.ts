@@ -5,12 +5,12 @@ import { useAuth } from './useAuth';
 
 /** Children on the signed-in account, oldest-added first. */
 export function useChildren() {
-  const { session, isEmailVerified } = useAuth();
+  const { session } = useAuth();
   const userId = session?.user.id;
 
   return useQuery<Child[]>({
     queryKey: ['children', userId],
-    enabled: !!userId && isEmailVerified,
+    enabled: !!userId,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('children')

@@ -6,19 +6,12 @@ import { NewChild, Profile, UserRole } from '@/types';
 
 const PASSWORD_RECOVERY_KEY = 'skm_password_recovery';
 
-// Supabase appends auth tokens to this URL as a fragment after verification.
-// docs/verified.html forwards them to skm://verified#... so the app picks up
-// the session via handleAuthDeepLink. Must be on the Supabase Auth allow-list.
-export const EMAIL_VERIFICATION_REDIRECT_URL =
-  'https://tanne2376.github.io/skm-app/verified.html';
-
 interface AuthContextType {
   session: Session | null;
   profile: Profile | null;
   role: UserRole | null;
   isLoading: boolean;
   isPasswordRecovery: boolean;
-  isEmailVerified: boolean;
   clearPasswordRecovery: () => void;
   signIn: (email: string, password: string) => Promise<void>;
   /** Resolves true when sign-up also signed the user in (email confirmation off). */
@@ -90,16 +83,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [fetchProfile, setRecoveryFlag]);
 
   // Children entered on the register screen travel in signup metadata and
-  // handle_new_user copies them into `children`. Once signed in and verified,
-  // drop the copy so their names and birth dates don't linger in auth.users.
+  // handle_new_user copies them into `children`. Once signed in, drop the
+  // copy so their names and birth dates don't linger in auth.users.
   const signupChildren = session?.user?.user_metadata?.children;
-  const isVerified = !!session?.user?.email_confirmed_at;
   useEffect(() => {
-    if (!isVerified || !Array.isArray(signupChildren) || signupChildren.length === 0) return;
+    if (!session || !Array.isArray(signupChildren) || signupChildren.length === 0) return;
     supabase.auth.updateUser({ data: { children: null } }).then(({ error }) => {
       if (error) console.warn('Failed to clear signup child metadata', error.message);
     });
-  }, [isVerified, signupChildren]);
+  }, [session, signupChildren]);
 
   const signIn = async (email: string, password: string) => {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -111,10 +103,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       email,
       password,
       options: {
-        // handle_new_user creates the children rows: the account can't write
-        // them itself until the email is verified.
+        // handle_new_user creates the children rows from this metadata.
         data: { full_name: fullName, phone: phone ?? '', children },
-        emailRedirectTo: EMAIL_VERIFICATION_REDIRECT_URL,
       },
     });
     if (error) throw error;
@@ -133,7 +123,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         role: profile?.role ?? null,
         isLoading,
         isPasswordRecovery,
-        isEmailVerified: !!session?.user?.email_confirmed_at,
         clearPasswordRecovery,
         signIn,
         signUp,
