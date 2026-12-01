@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   View,
   Text,
@@ -19,12 +19,11 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { ClassCardShell, SessionCard } from '@/components/SessionCard';
-import { PaymentMethodSelector } from '@/components/PaymentMethodSelector';
 import { KidsBookingSheet } from '@/components/KidsBookingSheet';
 import { useKidsClassActions } from '@/hooks/useKidsClassActions';
 import { useUpcomingSessions } from '@/hooks/useClassSessions';
 import { useActiveMembership } from '@/hooks/useActiveMembership';
-import { useBookSession, useCancelBooking, useJoinWaitlist, useClaimWaitlistSpot, prepareClassCardPayment } from '@/hooks/useBookSession';
+import { useBookSession, useCancelBooking, useJoinWaitlist, useClaimWaitlistSpot } from '@/hooks/useBookSession';
 import { useDefaultClassLeaderName } from '@/hooks/useDefaultClassLeader';
 import { getClassLeaderName } from '@/lib/teacherName';
 import { useRealtimeInvalidate } from '@/hooks/useRealtime';
@@ -33,7 +32,7 @@ import { useRequireAuth } from '@/hooks/useRequireAuth';
 import { useRequireAdultWaiver } from '@/hooks/useWaiver';
 import { useBookingBlocked } from '@/hooks/useLateCancellations';
 import { supabase, invokeFunction } from '@/lib/supabase';
-import { ClassSessionWithDetails, PaymentMethod } from '@/types';
+import { ClassSessionWithDetails } from '@/types';
 import { formatGBP } from '@/lib/stripe';
 
 interface RosterRow {
@@ -102,14 +101,6 @@ export default function HomeScreen() {
   const joinWaitlist = useJoinWaitlist();
   const claimSpot = useClaimWaitlistSpot();
 
-  const [selectedSession, setSelectedSession] = useState<ClassSessionWithDetails | null>(null);
-  // When set, the payment-method modal routes the selection to the
-  // claim flow rather than the normal book flow.
-  const [claimingSession, setClaimingSession] = useState<ClassSessionWithDetails | null>(null);
-  // The chosen payment, run once the payment-method modal has fully closed
-  // (Stripe's sheet can't open over a closing modal on iOS).
-  const pendingPaymentAction = useRef<(() => void) | null>(null);
-
   useRealtimeInvalidate('home-bookings', 'bookings', undefined, HOME_BOOKINGS_QUERY_KEY);
 
   // Can the user book for free with their membership?
@@ -146,37 +137,8 @@ export default function HomeScreen() {
       return;
     }
 
-    // Show payment options (card / Apple Pay / cash), loading the card sheet
-    // meanwhile so it opens instantly if they pick card.
-    prepareClassCardPayment(session);
-    pendingPaymentAction.current = null;
-    setSelectedSession(session);
-  }
-
-  function handlePaymentSelect(method: PaymentMethod) {
-    // If we're in claim-flow, route the selection through claimSpot.
-    if (claimingSession?.user_booking) {
-      const booking = claimingSession.user_booking;
-      const target = claimingSession;
-      setClaimingSession(null);
-      pendingPaymentAction.current = () => claimSpot.mutate({
-        bookingId: booking.id,
-        paymentMethod: method,
-        membershipId: method === 'membership' ? membership?.id : undefined,
-        amount: target.effective_price,
-      });
-      return;
-    }
-    if (!selectedSession) return;
-    const session = selectedSession;
-    setSelectedSession(null);
-    pendingPaymentAction.current = () => bookSession.mutate({ session, paymentMethod: method });
-  }
-
-  function handlePaymentModalClosed() {
-    const action = pendingPaymentAction.current;
-    pendingPaymentAction.current = null;
-    action?.();
+    // Card only: go straight to the Stripe sheet (card / Apple Pay / Google Pay).
+    bookSession.mutate({ session, paymentMethod: 'app' });
   }
 
   function handleClaim(session: ClassSessionWithDetails) {
@@ -191,8 +153,12 @@ export default function HomeScreen() {
       });
       return;
     }
-    pendingPaymentAction.current = null;
-    setClaimingSession(session);
+    // Card only: go straight to the Stripe sheet.
+    claimSpot.mutate({
+      bookingId: session.user_booking.id,
+      paymentMethod: 'app',
+      amount: session.effective_price,
+    });
   }
 
   function handleCancel(session: ClassSessionWithDetails) {
@@ -303,37 +269,6 @@ export default function HomeScreen() {
         />
       )}
 
-      {/* Payment method modal — used for both initial book and waitlist claim */}
-      {!isAdmin && (
-        <SlideUpModal
-          visible={!!selectedSession || !!claimingSession}
-          onDismiss={() => { setSelectedSession(null); setClaimingSession(null); }}
-          onClosed={handlePaymentModalClosed}
-        >
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHandle} />
-            <Text style={styles.modalTitle}>
-              {(claimingSession ?? selectedSession)?.class_templates?.name}
-            </Text>
-            <Text style={styles.modalMeta}>
-              {(claimingSession ?? selectedSession)?.start_time?.slice(0, 5)}–{(claimingSession ?? selectedSession)?.end_time?.slice(0, 5)}
-            </Text>
-            {claimingSession && (
-              <Text style={styles.modalClaimNote}>
-                Claiming your waitlist spot — choose how to pay.
-              </Text>
-            )}
-            <View style={styles.modalBody}>
-              <PaymentMethodSelector
-                price={(claimingSession ?? selectedSession)?.effective_price ?? 1500}
-                membership={claimingSession && canUseMembership ? membership : null}
-                onSelect={handlePaymentSelect}
-                isLoading={isMutating}
-              />
-            </View>
-          </View>
-        </SlideUpModal>
-      )}
     </View>
   );
 }
@@ -365,32 +300,6 @@ function AdminSessionCard({ session }: { session: ClassSessionWithDetails }) {
       if (error) throw error;
       return (data ?? []) as RosterRow[];
     },
-  });
-
-  const confirmCashMutation = useMutation({
-    mutationFn: async (bookingId: string) => {
-      const { error } = await supabase
-        .from('bookings')
-        .update({ payment_status: 'paid' })
-        .eq('id', bookingId)
-        .eq('payment_method', 'cash');
-      if (error) throw error;
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['roster', session.id] }),
-    onError: (e: Error) => Alert.alert('Error', e.message),
-  });
-
-  const confirmMembershipCashMutation = useMutation({
-    mutationFn: async (membershipId: string) => {
-      const { error } = await supabase.rpc('confirm_cash_membership', { p_membership_id: membershipId });
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['roster', session.id] });
-      queryClient.invalidateQueries({ queryKey: ['unconfirmed_cash_sessions'] });
-      queryClient.invalidateQueries({ queryKey: ['membership'] });
-    },
-    onError: (e: Error) => Alert.alert('Error', e.message),
   });
 
   const updateTime = useMutation({
@@ -528,21 +437,10 @@ function AdminSessionCard({ session }: { session: ClassSessionWithDetails }) {
             </TouchableOpacity>
           </View>
           <FlatList
-            data={[...(rosterBookings ?? [])].sort((a, b) => {
-              const aPending = a.cash_pending ? 0 : 1;
-              const bPending = b.cash_pending ? 0 : 1;
-              return aPending - bPending;
-            })}
+            data={rosterBookings ?? []}
             keyExtractor={(item) => item.booking_id}
             contentContainerStyle={{ padding: 16 }}
             renderItem={({ item }) => {
-              const isMembershipCashPending =
-                item.payment_method === 'membership'
-                && item.membership_payment_method === 'cash'
-                && item.membership_payment_status === 'pending';
-              const isBookingCashPending =
-                item.payment_method === 'cash' && item.payment_status === 'pending';
-
               return (
                 <Card style={styles.rosterCard}>
                   <View style={styles.rosterRow}>
@@ -553,56 +451,9 @@ function AdminSessionCard({ session }: { session: ClassSessionWithDetails }) {
                         <PaymentStatusBadge
                           status={item.payment_status}
                           method={item.payment_method}
-                          membershipCashPending={isMembershipCashPending}
                         />
-                        {item.cash_pending && item.follow_up_amount_pence !== null && (
-                          <Text style={styles.rosterFollowUp}>{formatGBP(item.follow_up_amount_pence)}</Text>
-                        )}
                       </View>
-                      {isMembershipCashPending && (
-                        <Text style={styles.rosterFollowUpHint}>
-                          Collect via Manage → Users (covers the whole month).
-                        </Text>
-                      )}
                     </View>
-                    {isBookingCashPending && (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onPress={() =>
-                          Alert.alert(
-                            'Confirm Cash Payment',
-                            `Mark ${item.student_name} as paid in cash?`,
-                            [
-                              { text: 'Cancel', style: 'cancel' },
-                              { text: 'Confirm', onPress: () => confirmCashMutation.mutate(item.booking_id) },
-                            ],
-                          )
-                        }
-                        loading={confirmCashMutation.isPending}
-                      >
-                        Confirm Cash
-                      </Button>
-                    )}
-                    {isMembershipCashPending && item.membership_id && (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onPress={() =>
-                          Alert.alert(
-                            'Confirm Membership Cash',
-                            `Mark ${item.student_name}'s membership as paid in cash? This covers the whole month, not just this class.`,
-                            [
-                              { text: 'Cancel', style: 'cancel' },
-                              { text: 'Confirm Month Paid', onPress: () => confirmMembershipCashMutation.mutate(item.membership_id!) },
-                            ],
-                          )
-                        }
-                        loading={confirmMembershipCashMutation.isPending}
-                      >
-                        Confirm Cash
-                      </Button>
-                    )}
                   </View>
                 </Card>
               );

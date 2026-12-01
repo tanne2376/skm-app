@@ -1,7 +1,7 @@
-import { View, Text, FlatList, StyleSheet, TouchableOpacity, RefreshControl, Alert } from 'react-native';
+import { View, Text, FlatList, StyleSheet, TouchableOpacity, RefreshControl } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { COLORS } from '@/constants';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { Card } from '@/components/ui/Card';
@@ -20,7 +20,6 @@ export default function OneToOnesScreen() {
   const insets = useSafeAreaInsets();
   const { role, session } = useAuth();
   const { data: block } = useActiveBlock();
-  const queryClient = useQueryClient();
   const canCreate = role === 'teacher' || role === 'admin';
   const isAdmin = role === 'admin';
   const userId = session?.user.id;
@@ -49,7 +48,7 @@ export default function OneToOnesScreen() {
     },
   });
 
-  // My Sessions: future sessions I created/teach/booked, plus any with pending cash payment
+  // My Sessions: future sessions I created/teach/booked
   const { data: mySessions, isLoading: loadingMy, refetch: refetchMy } = useQuery<OneToOneWithDetails[]>({
     queryKey: ['one_to_ones', 'mine', userId],
     enabled: !!session,
@@ -64,32 +63,15 @@ export default function OneToOnesScreen() {
         .from('one_to_ones')
         .select(`*, teacher:profiles!teacher_id(id, full_name), student:profiles!student_id(id, full_name), location:locations(id, name, address), block:blocks!block_id(id, payment_status, payment_method)`)
         .or(`creator_id.eq.${userId},teacher_id.eq.${userId},student_id.eq.${userId}`)
-        .or(`session_date.gte.${today},and(payment_method.eq.cash,payment_status.eq.pending)`)
+        .gte('session_date', today)
         .order('session_date', { ascending: true })
         .order('start_time', { ascending: true });
       if (error) throw error;
       return (data ?? []).filter((oto: OneToOneWithDetails) => {
         const sessionEnd = new Date(`${oto.session_date}T${oto.end_time}`);
-        const isPast = sessionEnd < now;
-        const isCashPending = oto.payment_method === 'cash' && oto.payment_status === 'pending';
-        return !isPast || isCashPending;
+        return sessionEnd >= now;
       }) as OneToOneWithDetails[];
     },
-  });
-
-  const confirmCashMutation = useMutation({
-    mutationFn: async (otoId: string) => {
-      const { error } = await supabase
-        .from('one_to_ones')
-        .update({ payment_status: 'paid' })
-        .eq('id', otoId)
-        .eq('payment_method', 'cash');
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['one_to_ones'] });
-    },
-    onError: (e: Error) => Alert.alert('Error', e.message),
   });
 
   const isLoading = effectiveTab === 'available' ? loadingAvailable : loadingMy;
@@ -173,13 +155,6 @@ export default function OneToOnesScreen() {
         renderItem={({ item }) => {
           const isCreator = item.creator_id === userId || item.teacher_id === userId;
           const isStudentBooking = item.student_id === userId && !isCreator;
-          // Block-paid bookings are not cash-confirmed per-1-to-1 — confirmation
-          // happens at the block level via Manage → Users.
-          const showCashConfirm =
-            isCreator
-            && item.status === 'booked'
-            && item.payment_method === 'cash'
-            && item.payment_status === 'pending';
 
           return (
             <OneToOneCard
@@ -188,18 +163,6 @@ export default function OneToOnesScreen() {
               isMySessionsTab={effectiveTab === 'my-sessions'}
               isCreator={isCreator}
               isStudentBooking={isStudentBooking}
-              showCashConfirm={showCashConfirm}
-              onConfirmCash={() => {
-                Alert.alert(
-                  'Confirm Cash Payment',
-                  `Mark ${item.student?.full_name} as paid in cash?`,
-                  [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Confirm', onPress: () => confirmCashMutation.mutate(item.id) },
-                  ],
-                );
-              }}
-              confirmCashLoading={confirmCashMutation.isPending}
             />
           );
         }}
@@ -219,37 +182,23 @@ function OneToOneCard({
   isMySessionsTab,
   isCreator,
   isStudentBooking,
-  showCashConfirm,
-  onConfirmCash,
-  confirmCashLoading,
 }: {
   oto: OneToOneWithDetails;
   onPress: () => void;
   isMySessionsTab: boolean;
   isCreator: boolean;
   isStudentBooking: boolean;
-  showCashConfirm: boolean;
-  onConfirmCash: () => void;
-  confirmCashLoading: boolean;
 }) {
   const locationStr = oto.location?.name ?? oto.location_text ?? 'Location TBA';
   const dateStr = new Date(oto.session_date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 
-  const isCashPending = oto.status === 'booked' && oto.payment_method === 'cash' && oto.payment_status === 'pending';
   const isBlockPaid = oto.status === 'booked' && oto.payment_method === 'block';
-  const isBlockCashPending = isBlockPaid && oto.block?.payment_status === 'pending';
 
   let badgeLabel: string;
   let badgeVariant: 'success' | 'info' | 'warning' | 'neutral';
-  if (isBlockCashPending) {
-    badgeLabel = 'Cash Pending (Block)';
-    badgeVariant = 'warning';
-  } else if (isBlockPaid) {
+  if (isBlockPaid) {
     badgeLabel = 'Paid with Block';
     badgeVariant = 'success';
-  } else if (isCashPending) {
-    badgeLabel = 'Cash Pending';
-    badgeVariant = 'warning';
   } else if (oto.status === 'available') {
     badgeLabel = 'Available';
     badgeVariant = 'success';
@@ -286,19 +235,6 @@ function OneToOneCard({
             <Badge label={badgeLabel} variant={badgeVariant} />
           </View>
         </View>
-        {/* Inline confirm cash button on the card */}
-        {showCashConfirm && (
-          <View style={styles.cashConfirmRow}>
-            <Button
-              variant="primary"
-              size="sm"
-              onPress={() => onConfirmCash()}
-              loading={confirmCashLoading}
-            >
-              Confirm Cash
-            </Button>
-          </View>
-        )}
       </Card>
     </TouchableOpacity>
   );
@@ -330,13 +266,6 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   upcomingText: { color: COLORS.success, fontSize: 12, fontWeight: '700' },
-  cashConfirmRow: {
-    marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.grey[800],
-    alignItems: 'flex-end',
-  },
   blockBanner: {
     backgroundColor: 'rgba(34,197,94,0.1)',
     borderColor: 'rgba(34,197,94,0.3)',

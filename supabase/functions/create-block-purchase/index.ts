@@ -20,22 +20,15 @@ Deno.serve(async (req) => {
     return errorResponse('Invalid JSON body.', 400);
   }
   const { template_id, payment_method } = body;
-  if (!template_id || (payment_method !== 'cash' && payment_method !== 'stripe')) {
-    return errorResponse('template_id and payment_method ("cash"|"stripe") are required.', 400);
+  // Card only: older app builds may still offer cash.
+  if (payment_method === 'cash') {
+    return errorResponse('Cash payments are no longer accepted. Please pay by card, Apple Pay or Google Pay.', 400);
+  }
+  if (!template_id || payment_method !== 'stripe') {
+    return errorResponse('template_id and payment_method ("stripe") are required.', 400);
   }
 
   const adminClient = createAdminClient();
-
-  // ── CASH ──────────────────────────────────────────────────────────────────
-  if (payment_method === 'cash') {
-    // RPC runs as service-role so auth.uid() is NULL — pass user_id explicitly.
-    const { data: blockId, error } = await adminClient.rpc('create_cash_block_purchase', {
-      p_template_id: template_id,
-      p_user_id: user.id,
-    });
-    if (error) return errorResponse(error.message, 400);
-    return jsonResponse({ block_id: blockId, mode: 'cash' });
-  }
 
   // ── STRIPE ────────────────────────────────────────────────────────────────
   // 1. Insert pending block row (RPC runs as service-role; pass user_id).

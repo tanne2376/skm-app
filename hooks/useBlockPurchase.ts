@@ -21,24 +21,6 @@ async function waitForActiveBlock(blockId: string, maxAttempts = 8): Promise<voi
   throw new Error('Block did not activate in time. Check your purchases — payment may still complete shortly.');
 }
 
-export function useCreateCashBlockPurchase() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (templateId: string) => {
-      const { data, error } = await invokeFunction<{ block_id: string }>(
-        'create-block-purchase',
-        { template_id: templateId, payment_method: 'cash' },
-      );
-      if (error) throw new Error(error.message ?? 'Could not start cash block.');
-      return data!.block_id;
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['block'] });
-    },
-    onError: (e: Error) => Alert.alert('Could not start block', e.message),
-  });
-}
-
 export function useCreateStripeBlockPurchase() {
   const qc = useQueryClient();
   const { session } = useAuth();

@@ -14,7 +14,7 @@ import {
 } from '@/hooks/useCreateSubscription';
 import { useActiveBlock } from '@/hooks/useActiveBlock';
 import { useBlockTemplates } from '@/hooks/useBlockTemplates';
-import { useCreateCashBlockPurchase, useCreateStripeBlockPurchase, useCancelBlock } from '@/hooks/useBlockPurchase';
+import { useCreateStripeBlockPurchase, useCancelBlock } from '@/hooks/useBlockPurchase';
 import { useRequireAuth } from '@/hooks/useRequireAuth';
 import { formatGBP } from '@/lib/stripe';
 import { BlockTemplate, BlockWithDerived, Child, MembershipWithUsage } from '@/types';
@@ -33,10 +33,9 @@ export default function MembershipScreen() {
 
   const { data: block, refetch: refetchBlock } = useActiveBlock();
   const { data: blockTemplates } = useBlockTemplates({ activeOnly: true });
-  const createCashBlock = useCreateCashBlockPurchase();
   const createStripeBlock = useCreateStripeBlockPurchase();
   const cancelBlock = useCancelBlock();
-  const [selectingBlock, setSelectingBlock] = useState<{ id: string; method: 'stripe' | 'cash' } | null>(null);
+  const [selectingBlock, setSelectingBlock] = useState<string | null>(null);
 
   function membershipName(m: NewMembership): string {
     if (m.tier === 'kids') return `Kids — ${children?.find((c) => c.id === m.childId)?.full_name ?? 'child'}`;
@@ -101,30 +100,8 @@ export default function MembershipScreen() {
           {
             text: 'Pay',
             onPress: () => {
-              setSelectingBlock({ id: t.id, method: 'stripe' });
+              setSelectingBlock(t.id);
               createStripeBlock.mutate(t.id, {
-                onSettled: () => setSelectingBlock(null),
-                onSuccess: () => refetchBlock(),
-              });
-            },
-          },
-        ],
-      );
-    });
-  }
-
-  function handleBuyBlockCash(t: BlockTemplate) {
-    requireAuth(() => {
-      Alert.alert(
-        `Buy ${t.name} — Cash`,
-        `Your block activates immediately. You have 72 hours to pay ${formatGBP(t.price_pence)} in cash to a class leader, or your block will be paused until paid. Continue?`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Activate',
-            onPress: () => {
-              setSelectingBlock({ id: t.id, method: 'cash' });
-              createCashBlock.mutate(t.id, {
                 onSettled: () => setSelectingBlock(null),
                 onSuccess: () => refetchBlock(),
               });
@@ -244,9 +221,7 @@ export default function MembershipScreen() {
                 key={t.id}
                 template={t}
                 onBuyStripe={() => handleBuyBlockStripe(t)}
-                onBuyCash={() => handleBuyBlockCash(t)}
-                stripeLoading={selectingBlock?.id === t.id && selectingBlock.method === 'stripe'}
-                cashLoading={selectingBlock?.id === t.id && selectingBlock.method === 'cash'}
+                stripeLoading={selectingBlock === t.id}
                 disabled={!!selectingBlock}
               />
             ))}
@@ -314,18 +289,6 @@ function ActiveMembershipCard({
         </Text>
       ) : (
         <Text style={styles.renewalDate}>Renews {formatDate(membership.current_period_end)}</Text>
-      )}
-
-      {membership.payment_method === 'cash' && membership.payment_status === 'pending' && (
-        <View style={membership.cash_grace_expired ? styles.warningBanner : styles.cashPendingBanner}>
-          <Text style={membership.cash_grace_expired ? styles.warningText : styles.cashPendingText}>
-            {membership.cash_grace_expired
-              ? `Cash payment overdue — this membership is paused until a class leader confirms payment of ${price}.`
-              : `Cash pending — pay ${price} to a class leader by ${new Date(membership.cash_grace_expires_at!).toLocaleString('en-GB', {
-                  weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-                })}.`}
-          </Text>
-        </View>
       )}
 
       {membership.status === 'past_due' && (
@@ -424,18 +387,6 @@ function ActiveBlockCard({
           : 'Never expires'}
       </Text>
 
-      {block.payment_method === 'cash' && block.payment_status === 'pending' && (
-        <View style={block.cash_grace_expired ? styles.warningBanner : styles.cashPendingBanner}>
-          <Text style={block.cash_grace_expired ? styles.warningText : styles.cashPendingText}>
-            {block.cash_grace_expired
-              ? `Cash payment overdue — your block is paused until a class leader confirms payment of ${formatGBP(block.price_pence_snapshot)}.`
-              : `Cash pending — pay ${formatGBP(block.price_pence_snapshot)} to a class leader by ${new Date(block.cash_grace_expires_at!).toLocaleString('en-GB', {
-                  weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-                })}.`}
-          </Text>
-        </View>
-      )}
-
       <Button
         variant="ghost"
         size="sm"
@@ -452,16 +403,12 @@ function ActiveBlockCard({
 function BlockTemplateCard({
   template,
   onBuyStripe,
-  onBuyCash,
   stripeLoading,
-  cashLoading,
   disabled,
 }: {
   template: BlockTemplate;
   onBuyStripe: () => void;
-  onBuyCash: () => void;
   stripeLoading: boolean;
-  cashLoading: boolean;
   disabled: boolean;
 }) {
   return (
@@ -482,15 +429,6 @@ function BlockTemplateCard({
         style={styles.tierButton}
       >
         Pay with Card
-      </Button>
-      <Button
-        variant="ghost"
-        size="md"
-        onPress={onBuyCash}
-        loading={cashLoading}
-        disabled={disabled}
-      >
-        Pay with Cash
       </Button>
     </Card>
   );
@@ -555,8 +493,6 @@ const styles = StyleSheet.create({
   renewalDate: { color: COLORS.grey[600], fontSize: 12 },
   warningBanner: { backgroundColor: 'rgba(239,68,68,0.1)', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: 'rgba(239,68,68,0.3)' },
   warningText: { color: COLORS.error, fontSize: 13 },
-  cashPendingBanner: { backgroundColor: 'rgba(245,158,11,0.1)', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: 'rgba(245,158,11,0.3)' },
-  cashPendingText: { color: COLORS.warning, fontSize: 13 },
   cancelButton: { alignSelf: 'flex-start', marginTop: 8 },
   sectionTitle: { color: COLORS.white, fontSize: 20, fontWeight: '700' },
   sectionNote: { color: COLORS.grey[400], fontSize: 13, marginTop: -8 },

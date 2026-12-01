@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Alert, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -8,7 +7,6 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { PaymentMethodSelector } from '@/components/PaymentMethodSelector';
 import { useAuth } from '@/hooks/useAuth';
 import { useRequireAuth } from '@/hooks/useRequireAuth';
 import { useRequireAdultWaiver } from '@/hooks/useWaiver';
@@ -16,7 +14,7 @@ import { useActiveBlock } from '@/hooks/useActiveBlock';
 import { useBookOneToOneWithBlock } from '@/hooks/useBlockPurchase';
 import { supabase, invokeFunction } from '@/lib/supabase';
 import { presentIntentPaymentSheet, formatGBP, PAYMENT_CANCELED } from '@/lib/stripe';
-import { OneToOneWithDetails, PaymentMethod } from '@/types';
+import { OneToOneWithDetails } from '@/types';
 
 
 export default function OneToOneDetailScreen() {
@@ -28,7 +26,6 @@ export default function OneToOneDetailScreen() {
   const { data: block } = useActiveBlock();
   const bookWithBlock = useBookOneToOneWithBlock();
   const queryClient = useQueryClient();
-  const [showPayment, setShowPayment] = useState(false);
 
   const { data: oto, isLoading } = useQuery<OneToOneWithDetails>({
     queryKey: ['one_to_ones', id],
@@ -44,47 +41,29 @@ export default function OneToOneDetailScreen() {
   });
 
   const bookMutation = useMutation({
-    mutationFn: async (method: PaymentMethod) => {
-      if (method === 'cash') {
-        const { data: updated, error } = await supabase
-          .from('one_to_ones')
-          .update({ student_id: session!.user.id, status: 'booked', payment_method: 'cash', payment_status: 'pending' })
-          .eq('id', id)
-          .eq('status', 'available')
-          .select();
-        if (error) throw error;
-        if (!updated?.length) throw new Error('This session is no longer available.');
-        // Notify the 1-to-1 owner (best effort, without failing booking)
-        try {
-          await invokeFunction('notify-event', { event: 'one_to_one_booked_cash', oneToOneId: id });
-        } catch (notifyError) {
-          console.warn('Failed to dispatch one_to_one_booked_cash', notifyError);
-        }
-      } else {
-        const { data, error } = await invokeFunction<{
-          clientSecret: string; ephemeralKeySecret: string; customerId: string;
-        }>('create-payment-intent', { type: 'one_to_one', id });
-        if (error) throw new Error(error.message);
+    mutationFn: async () => {
+      const { data, error } = await invokeFunction<{
+        clientSecret: string; ephemeralKeySecret: string; customerId: string;
+      }>('create-payment-intent', { type: 'one_to_one', id });
+      if (error) throw new Error(error.message);
 
-        const result = await presentIntentPaymentSheet({
-          paymentIntentClientSecret: data!.clientSecret,
-          customerEphemeralKeySecret: data!.ephemeralKeySecret,
-          customerId: data!.customerId,
-          amount: oto!.price,
-        });
-        if (!result.success) {
-          try {
-            await invokeFunction('cancel-one-to-one', { oneToOneId: id });
-          } catch (cleanupError) {
-            console.error('Failed to cleanup after payment failure:', cleanupError);
-          }
-          throw new Error(result.canceled ? PAYMENT_CANCELED : (result.error ?? 'Payment failed.'));
+      const result = await presentIntentPaymentSheet({
+        paymentIntentClientSecret: data!.clientSecret,
+        customerEphemeralKeySecret: data!.ephemeralKeySecret,
+        customerId: data!.customerId,
+        amount: oto!.price,
+      });
+      if (!result.success) {
+        try {
+          await invokeFunction('cancel-one-to-one', { oneToOneId: id });
+        } catch (cleanupError) {
+          console.error('Failed to cleanup after payment failure:', cleanupError);
         }
+        throw new Error(result.canceled ? PAYMENT_CANCELED : (result.error ?? 'Payment failed.'));
       }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['one_to_ones'] });
-      setShowPayment(false);
     },
     onError: (e: Error) => {
       queryClient.invalidateQueries({ queryKey: ['one_to_ones'] });
@@ -112,33 +91,6 @@ export default function OneToOneDetailScreen() {
       ]);
     },
     onError: (e: Error) => Alert.alert('Cancellation failed', e.message),
-  });
-
-  const confirmCashMutation = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase
-        .from('one_to_ones')
-        .update({ payment_status: 'paid' })
-        .eq('id', id)
-        .eq('payment_method', 'cash');
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['one_to_ones'] });
-    },
-    onError: (e: Error) => Alert.alert('Error', e.message),
-  });
-
-  const confirmBlockCashMutation = useMutation({
-    mutationFn: async (blockId: string) => {
-      const { error } = await supabase.rpc('confirm_cash_block_payment', { p_block_id: blockId });
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['one_to_ones'] });
-      queryClient.invalidateQueries({ queryKey: ['unconfirmed_cash_sessions'] });
-    },
-    onError: (e: Error) => Alert.alert('Error', e.message),
   });
 
   function confirmCancel() {
@@ -171,30 +123,6 @@ export default function OneToOneDetailScreen() {
     ]);
   }
 
-  function confirmCash() {
-    if (!oto) return;
-    Alert.alert(
-      'Confirm Cash Payment',
-      `Mark ${oto.student?.full_name} as paid in cash?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm', onPress: () => confirmCashMutation.mutate() },
-      ],
-    );
-  }
-
-  function confirmBlockCash() {
-    if (!oto?.block?.id) return;
-    Alert.alert(
-      'Confirm Block Cash Payment',
-      'This confirms cash payment for the entire block, not just this session. Use Manage → Users if you need partial-amount handling.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm Block Paid', onPress: () => confirmBlockCashMutation.mutate(oto.block!.id) },
-      ],
-    );
-  }
-
   if (isLoading) {
     return (
       <View style={styles.loading}>
@@ -221,12 +149,7 @@ export default function OneToOneDetailScreen() {
   const isOwnBooking = oto.student_id === session?.user.id;
   const isCreator = oto.teacher_id === session?.user.id || oto.creator_id === session?.user.id;
   const isBooked = oto.status === 'booked';
-  const isCashPending = isBooked && oto.payment_method === 'cash' && oto.payment_status === 'pending';
   const isBlockPaid = isBooked && oto.payment_method === 'block';
-  // Block was bought with cash that hasn't been confirmed yet — display state
-  // derives from the joined block, not the 1-to-1 row (whose payment_status is
-  // 'paid' because the slot itself is consumed).
-  const isBlockCashPending = isBlockPaid && oto.block?.payment_status === 'pending';
 
   // Anyone who didn't create the session can book it
   const canBook = oto.status === 'available' && !isCreator;
@@ -234,15 +157,9 @@ export default function OneToOneDetailScreen() {
   // Badge logic
   let badgeLabel: string;
   let badgeVariant: 'success' | 'info' | 'warning' | 'neutral';
-  if (isBlockCashPending) {
-    badgeLabel = 'Cash Pending (Block)';
-    badgeVariant = 'warning';
-  } else if (isBlockPaid) {
+  if (isBlockPaid) {
     badgeLabel = 'Paid with Block';
     badgeVariant = 'success';
-  } else if (isCashPending) {
-    badgeLabel = 'Cash Pending';
-    badgeVariant = 'warning';
   } else if (oto.status === 'available') {
     badgeLabel = 'Available';
     badgeVariant = 'success';
@@ -295,7 +212,7 @@ export default function OneToOneDetailScreen() {
         </Card>
 
         {/* Book button — available session, not the creator */}
-        {canBook && !showPayment && block?.is_usable && (
+        {canBook && block?.is_usable && (
           <Button
             variant="primary"
             size="lg"
@@ -305,59 +222,15 @@ export default function OneToOneDetailScreen() {
             {`Book with block (${block.sessions_remaining} session${block.sessions_remaining === 1 ? '' : 's'} left)`}
           </Button>
         )}
-        {canBook && !showPayment && !block?.is_usable && (
-          <Button variant="primary" size="lg" onPress={() => requireAuth(() => requireAdultWaiver(() => setShowPayment(true)))}>
-            {`Book for ${formatGBP(oto.price)}`}
-          </Button>
-        )}
-
-        {/* Payment selector */}
-        {showPayment && (
-          <Card>
-            <Text style={styles.paymentTitle}>Select payment method</Text>
-            <PaymentMethodSelector
-              price={oto.price}
-              onSelect={(method) => bookMutation.mutate(method)}
-              isLoading={bookMutation.isPending}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onPress={() => setShowPayment(false)}
-              style={{ marginTop: 8 }}
-            >
-              Cancel
-            </Button>
-          </Card>
-        )}
-
-        {/* Confirm cash button — creator view (regular cash) */}
-        {isCashPending && isCreator && (
+        {canBook && !block?.is_usable && (
           <Button
             variant="primary"
             size="lg"
-            onPress={confirmCash}
-            loading={confirmCashMutation.isPending}
+            onPress={() => requireAuth(() => requireAdultWaiver(() => bookMutation.mutate()))}
+            loading={bookMutation.isPending}
           >
-            Confirm Cash Payment
+            {`Book for ${formatGBP(oto.price)}`}
           </Button>
-        )}
-
-        {/* Block-cash-pending — creator can confirm the whole block as paid */}
-        {isBlockCashPending && isCreator && (
-          <View style={styles.cancelSection}>
-            <Button
-              variant="primary"
-              size="lg"
-              onPress={confirmBlockCash}
-              loading={confirmBlockCashMutation.isPending}
-            >
-              Confirm Block Cash Payment
-            </Button>
-            <Text style={styles.blockCashPendingHint}>
-              Confirms the whole block as paid. For partial amounts use Manage → Users.
-            </Text>
-          </View>
         )}
 
         {/* Cancel button — student who booked */}
@@ -430,7 +303,6 @@ const styles = StyleSheet.create({
   detailLabel: { color: COLORS.grey[400], fontSize: 14 },
   detailValue: { color: COLORS.white, fontSize: 14, fontWeight: '600', textAlign: 'right', flex: 1 },
 
-  paymentTitle: { color: COLORS.white, fontSize: 16, fontWeight: '700', marginBottom: 12 },
 
   cancelSection: { gap: 10 },
   cancelPolicy: { color: COLORS.grey[600], fontSize: 13, textAlign: 'center', lineHeight: 19 },
@@ -438,5 +310,4 @@ const styles = StyleSheet.create({
   awaitingText: { color: COLORS.grey[300], fontSize: 15, fontWeight: '600', textAlign: 'center' },
   awaitingSub: { color: COLORS.grey[600], fontSize: 13, textAlign: 'center', marginTop: 4, lineHeight: 18 },
 
-  blockCashPendingHint: { color: COLORS.grey[600], fontSize: 13, textAlign: 'center', lineHeight: 18 },
 });

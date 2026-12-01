@@ -70,7 +70,7 @@ All users, teachers, and admins are in the **UK timezone**. Do not add UTC-conve
 - Cancel **>3 hrs** before class → full refund; **≤3 hrs** → no refund, revenue kept
 - Waitlist: FIFO, auto-charged on promotion (requires saved Stripe PaymentMethod)
 - 1-to-1s are NOT covered by membership; price set per session by teacher/admin
-- Cash payments confirmed manually by teacher/admin in My Classes roster view
+- **Card only** (since 2026-12-01): no new cash payments. The app offers only card / Apple Pay / Google Pay (or membership/block), and the `reject_new_cash_payment` trigger rejects any row that becomes cash on bookings, one_to_ones, memberships and blocks, so older app builds can't create them either. Old cash rows stay as history
 
 ## Database conventions
 - **day_of_week** uses ISODOW: 1 = Monday, 7 = Sunday (never DOW/Sunday=0)
@@ -84,7 +84,7 @@ All users, teachers, and admins are in the **UK timezone**. Do not add UTC-conve
 |-----|---------|---------|-------|
 | Home | book classes | book classes | view/edit/cancel sessions |
 | 1-to-1s | browse & book | browse/book + create | create & manage |
-| My Classes | — | roster + cash confirm | — |
+| My Classes | — | roster | — |
 | Membership | manage | manage | — |
 | Manage | — | — | timetable + sync |
 | Settings | all | all | all |
@@ -106,13 +106,12 @@ app/
   (app)/settings/
 components/
   SessionCard.tsx          # 6 states: available/booked/waitlisted/full/cancelled/past
-  PaymentMethodSelector.tsx
   ui/Button, Card, Badge, ScreenHeader
 hooks/
   useAuth.tsx              # AuthContext + AuthProvider
   useClassSessions.ts      # useUpcomingSessions (7 days), accurate counts via RPC
   useActiveMembership.ts
-  useBookSession.ts        # 3 paths: cash / membership / Stripe PaymentSheet
+  useBookSession.ts        # 2 paths: membership / Stripe PaymentSheet
   useRealtime.ts
 lib/
   supabase.ts              # ExpoSecureStore adapter (encrypted tokens)
