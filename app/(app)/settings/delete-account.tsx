@@ -32,20 +32,9 @@ export default function DeleteAccountScreen() {
           onPress: async () => {
             setLoading(true);
             try {
-              const { data, error } = await invokeFunction<{
-                success?: boolean;
-                owed_pence?: number;
-              }>('delete-account');
+              const { error } = await invokeFunction<{ success?: boolean }>('delete-account');
               if (error) {
                 Alert.alert('Error', error.message);
-                return;
-              }
-              const owedPence = data?.owed_pence ?? 0;
-              if (owedPence > 0) {
-                Alert.alert(
-                  'Outstanding balance',
-                  `You owe £${(owedPence / 100).toFixed(2)} in unpaid cash. Please speak to a teacher at your next class to settle before deleting your account.`,
-                );
                 return;
               }
               const { error: signOutError } = await supabase.auth.signOut();

@@ -17,7 +17,7 @@ import { ClassSessionWithDetails, PaymentMethod } from '@/types';
 
 interface BookSessionParams {
   session: ClassSessionWithDetails;
-  paymentMethod: PaymentMethod;
+  paymentMethod: 'app' | 'membership'; // card only: cash is no longer taken
 }
 
 /**
@@ -96,7 +96,7 @@ export function prepareClassCardPayment(session: ClassSessionWithDetails): Prepa
       },
     });
   })();
-  // Callers may never await this (e.g. the user pays cash); don't report it unhandled.
+  // Callers may never await this; don't report it unhandled.
   prepared.ready.catch(() => {});
   latestPrepared = prepared;
   return prepared;
@@ -121,30 +121,7 @@ export function useBookSession() {
 
       const sessionDateTime = new Date(`${session.session_date}T${session.start_time}`);
 
-      if (paymentMethod === 'cash') {
-        // Insert booking directly — teacher confirms cash later.
-        // The home screen only routes to this branch when the class
-        // has spots left; full-class taps go through useJoinWaitlist
-        // instead, so any insert error here is a real failure.
-        const { error } = await supabase.from('bookings').insert({
-          session_id: session.id,
-          student_id: authSession.user.id,
-          status: 'confirmed',
-          payment_method: 'cash',
-          payment_status: 'pending',
-        });
-        if (error) {
-          if (error.code === '23505') throw new Error('You already have a booking for this class.');
-          throw new Error(error.message ?? 'Failed to book class.');
-        }
-        // Notify teacher/admins of the cash booking (best effort)
-        try {
-          await invokeFunction('notify-event', { event: 'class_booked_cash', sessionId: session.id });
-        } catch (notifyError) {
-          console.warn('Failed to dispatch class_booked_cash', notifyError);
-        }
-
-      } else if (paymentMethod === 'membership') {
+      if (paymentMethod === 'membership') {
         if (!membership) throw new Error('No active membership.');
 
         // Check 2x/week quota
@@ -204,7 +181,7 @@ export function useBookSession() {
 // Subset of PaymentMethod that maps to the DB's payment_method_type
 // enum. 'block' is excluded — it's a 1-to-1 payment type and the
 // classes waitlist doesn't accept it.
-type ClassPaymentMethod = Extract<PaymentMethod, 'app' | 'cash' | 'membership'>;
+type ClassPaymentMethod = Extract<PaymentMethod, 'app' | 'membership'>;
 
 export async function joinWaitlist(
   sessionId: string,
@@ -307,7 +284,7 @@ export function useClaimWaitlistSpot() {
       }>('claim-waitlist-spot', { bookingId, paymentMethod, membershipId });
       if (error) throw new Error(error.message ?? 'Failed to claim spot.');
 
-      // Cash / membership confirmed server-side. App needs PaymentSheet.
+      // Membership confirmed server-side. App needs PaymentSheet.
       if (paymentMethod !== 'app') return data!;
 
       if (!data?.clientSecret || !data.customerId || !data.ephemeralKeySecret) {

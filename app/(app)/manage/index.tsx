@@ -13,7 +13,6 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { UserAvatarButton, UserDetailsSheet } from '@/components/UserDetailsSheet';
 import { supabase, invokeFunction } from '@/lib/supabase';
-import { formatGBP } from '@/lib/stripe';
 import { toISODate } from '@/lib/waiver';
 import { ClassLevel, ClassTemplate, Profile } from '@/types';
 
@@ -53,7 +52,6 @@ interface UserWithLateCancellations {
   is_blocked: boolean;
   is_manually_blocked: boolean;
   late_cancel_unblocked_until: string | null;
-  owed_amount: number;
 }
 
 interface LateCancellationHistoryItem {
@@ -64,32 +62,6 @@ interface LateCancellationHistoryItem {
   session_date: string;
   session_start_time: string;
   cancelled_at: string;
-}
-
-interface UnconfirmedCashSessionItem {
-  source_type: 'class' | 'one_to_one' | 'membership' | 'block';
-  source_id: string;
-  description: string;
-  session_date: string;
-  amount: number;
-}
-
-// Parse a pounds string ("12", "12.5", "12.50") directly into integer pence.
-// Returns null on invalid input. Avoids floating-point math on currency.
-function parsePoundsToPence(value: string): number | null {
-  const m = value.trim().match(/^(\d+)(?:\.(\d{1,2}))?$/);
-  if (!m) return null;
-  const pounds = Number(m[1]);
-  const fractional = (m[2] ?? '').padEnd(2, '0');
-  return pounds * 100 + Number(fractional);
-}
-
-interface PaymentHistoryItem {
-  id: string;
-  amount: number;
-  note: string | null;
-  recorded_by_name: string | null;
-  recorded_at: string;
 }
 
 export default function ManageScreen() {
@@ -562,10 +534,7 @@ function TimetableTab() {
 function UsersTab() {
   const queryClient = useQueryClient();
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
-  const [recordingPaymentFor, setRecordingPaymentFor] = useState<UserWithLateCancellations | null>(null);
   const [detailsFor, setDetailsFor] = useState<UserWithLateCancellations | null>(null);
-  const [paymentAmount, setPaymentAmount] = useState('');
-  const [paymentNote, setPaymentNote] = useState('');
 
   const { data: users, isLoading, refetch } = useQuery<UserWithLateCancellations[]>({
     queryKey: ['admin_users_late_cancellations'],
@@ -585,30 +554,6 @@ function UsersTab() {
       });
       if (error) throw error;
       return (data ?? []) as LateCancellationHistoryItem[];
-    },
-  });
-
-  const { data: unconfirmedSessions, isLoading: unconfirmedLoading } = useQuery<UnconfirmedCashSessionItem[]>({
-    queryKey: ['unconfirmed_cash_sessions', expandedUserId],
-    enabled: !!expandedUserId,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc('get_user_unconfirmed_cash_sessions', {
-        p_user_id: expandedUserId,
-      });
-      if (error) throw error;
-      return (data ?? []) as UnconfirmedCashSessionItem[];
-    },
-  });
-
-  const { data: paymentHistory, isLoading: paymentHistoryLoading } = useQuery<PaymentHistoryItem[]>({
-    queryKey: ['payment_history', expandedUserId],
-    enabled: !!expandedUserId,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc('get_user_payment_history', {
-        p_user_id: expandedUserId,
-      });
-      if (error) throw error;
-      return (data ?? []) as PaymentHistoryItem[];
     },
   });
 
@@ -647,57 +592,6 @@ function UsersTab() {
     onError: (e: Error) => Alert.alert('Error', e.message),
   });
 
-  const recordPaymentMutation = useMutation({
-    mutationFn: async ({ userId, amount, note }: { userId: string; amount: number; note: string }) => {
-      const { data: { user } } = await supabase.auth.getUser();
-      const { error } = await supabase.from('payments_received').insert({
-        user_id: userId,
-        amount,
-        note: note.trim() || null,
-        recorded_by: user?.id,
-      });
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin_users_late_cancellations'] });
-      queryClient.invalidateQueries({ queryKey: ['payment_history', expandedUserId] });
-      setRecordingPaymentFor(null);
-      setPaymentAmount('');
-      setPaymentNote('');
-    },
-    onError: (e: Error) => Alert.alert('Error', e.message),
-  });
-
-  const confirmCashItemMutation = useMutation({
-    mutationFn: async (item: UnconfirmedCashSessionItem) => {
-      if (item.source_type === 'membership') {
-        const { error } = await supabase.rpc('confirm_cash_membership', { p_membership_id: item.source_id });
-        if (error) throw error;
-      } else if (item.source_type === 'block') {
-        const { error } = await supabase.rpc('confirm_cash_block_payment', { p_block_id: item.source_id });
-        if (error) throw error;
-      } else {
-        throw new Error(`Cash confirmation not supported for "${item.source_type}".`);
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin_users_late_cancellations'] });
-      queryClient.invalidateQueries({ queryKey: ['unconfirmed_cash_sessions', expandedUserId] });
-    },
-    onError: (e: Error) => Alert.alert('Error', e.message),
-  });
-
-  function handleConfirmCashItem(item: UnconfirmedCashSessionItem, userName: string) {
-    Alert.alert(
-      'Confirm Cash Payment',
-      `Mark ${userName}'s ${item.description.toLowerCase()} (${formatGBP(item.amount)}) as paid in cash?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm', onPress: () => confirmCashItemMutation.mutate(item) },
-      ],
-    );
-  }
-
   function handleUnblock(user: UserWithLateCancellations) {
     Alert.alert(
       'Unblock User',
@@ -725,27 +619,6 @@ function UsersTab() {
         },
       ],
     );
-  }
-
-  function handleSubmitPayment() {
-    if (!recordingPaymentFor) return;
-    const pence = parsePoundsToPence(paymentAmount);
-    if (pence === null || pence <= 0) {
-      Alert.alert('Invalid amount', 'Enter an amount in pounds, e.g. 12.50.');
-      return;
-    }
-    if (pence > recordingPaymentFor.owed_amount) {
-      Alert.alert(
-        'Amount exceeds owed',
-        `${recordingPaymentFor.full_name} owes ${formatGBP(recordingPaymentFor.owed_amount)}. Enter that or less.`,
-      );
-      return;
-    }
-    recordPaymentMutation.mutate({
-      userId: recordingPaymentFor.user_id,
-      amount: pence,
-      note: paymentNote,
-    });
   }
 
   function formatMembership(user: UserWithLateCancellations): string {
@@ -778,9 +651,6 @@ function UsersTab() {
                     <Text style={styles.userMeta}>
                       {item.role} · {formatMembership(item)}
                     </Text>
-                    {item.owed_amount > 0 && (
-                      <Text style={styles.userOwed}>Owes {formatGBP(item.owed_amount)}</Text>
-                    )}
                   </View>
                   <View style={styles.userRight}>
                     {item.late_cancellation_count > 0 && (
@@ -799,14 +669,6 @@ function UsersTab() {
                 {isExpanded && (
                   <View style={styles.expandedSection}>
                     <View style={styles.actionsRow}>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => setRecordingPaymentFor(item)}
-                        style={{ flex: 1 }}
-                      >
-                        Record Payment
-                      </Button>
                       <Button
                         variant={item.is_manually_blocked ? 'secondary' : 'primary'}
                         size="sm"
@@ -828,66 +690,6 @@ function UsersTab() {
                       >
                         Unblock for Late Cancellations
                       </Button>
-                    )}
-
-                    <Text style={styles.expandedHeading}>
-                      Owed {item.owed_amount > 0 ? formatGBP(item.owed_amount) : '£0.00'}
-                    </Text>
-                    {unconfirmedLoading && <ActivityIndicator color={COLORS.accent} style={{ marginTop: 8 }} />}
-                    {!unconfirmedLoading && !paymentHistoryLoading
-                      && (unconfirmedSessions ?? []).length === 0
-                      && (paymentHistory ?? []).length === 0 && (
-                      <Text style={styles.noHistory}>No outstanding cash payments.</Text>
-                    )}
-                    {!unconfirmedLoading && (unconfirmedSessions ?? []).length > 0 && (
-                      <Text style={styles.subHeading}>Unconfirmed Cash Sessions</Text>
-                    )}
-                    {!unconfirmedLoading && (unconfirmedSessions ?? []).map((b) => (
-                      <View key={`${b.source_type}-${b.source_id}`} style={styles.historyRow}>
-                        <View style={styles.owedRowTop}>
-                          <Text style={styles.historyClass}>{b.description}</Text>
-                          <Text style={styles.owedAmount}>{formatGBP(b.amount)}</Text>
-                        </View>
-                        <Text style={styles.historyDate}>
-                          {b.source_type === 'membership'
-                            ? `Membership · started ${new Date(b.session_date + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`
-                            : b.source_type === 'block'
-                              ? `Block · purchased ${new Date(b.session_date + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`
-                              : `${b.source_type === 'one_to_one' ? '1-to-1' : 'Class'} · ${new Date(b.session_date + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`}
-                        </Text>
-                        {(b.source_type === 'membership' || b.source_type === 'block') && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onPress={() => handleConfirmCashItem(b, item.full_name)}
-                            loading={confirmCashItemMutation.isPending}
-                            style={styles.confirmCashButton}
-                          >
-                            Confirm Cash Received
-                          </Button>
-                        )}
-                      </View>
-                    ))}
-                    {(paymentHistory ?? []).length > 0 && (
-                      <>
-                        <Text style={[styles.expandedHeading, { marginTop: 16 }]}>Payments Recorded</Text>
-                        {(paymentHistory ?? []).map((p) => (
-                          <View key={p.id} style={styles.historyRow}>
-                            <View style={styles.owedRowTop}>
-                              <Text style={styles.historyClass}>
-                                {p.note ?? 'Cash received'}
-                              </Text>
-                              <Text style={styles.paymentAmount}>−{formatGBP(p.amount)}</Text>
-                            </View>
-                            <Text style={styles.historyDate}>
-                              {new Date(p.recorded_at).toLocaleDateString('en-GB', {
-                                day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-                              })}
-                              {p.recorded_by_name ? ` · by ${p.recorded_by_name}` : ''}
-                            </Text>
-                          </View>
-                        ))}
-                      </>
                     )}
 
                     <Text style={[styles.expandedHeading, { marginTop: 16 }]}>Late Cancellation History</Text>
@@ -933,52 +735,6 @@ function UsersTab() {
         onDismiss={() => setDetailsFor(null)}
       />
 
-      <SlideUpModal
-        visible={!!recordingPaymentFor}
-        onDismiss={() => {
-          setRecordingPaymentFor(null);
-          setPaymentAmount('');
-          setPaymentNote('');
-        }}
-      >
-        <View style={styles.modalSheet}>
-          <View style={styles.modalHandle} />
-          <Text style={styles.modalTitle}>Record Payment</Text>
-          {recordingPaymentFor && (
-            <Text style={styles.modalSubtitle}>
-              {recordingPaymentFor.full_name} · owes {formatGBP(recordingPaymentFor.owed_amount)}
-            </Text>
-          )}
-
-          <Text style={styles.fieldLabel}>Amount (£)</Text>
-          <TextInput
-            style={styles.input}
-            value={paymentAmount}
-            onChangeText={setPaymentAmount}
-            placeholder="0.00"
-            keyboardType="decimal-pad"
-            placeholderTextColor={COLORS.grey[600]}
-          />
-
-          <Text style={styles.fieldLabel}>Note (optional)</Text>
-          <TextInput
-            style={styles.input}
-            value={paymentNote}
-            onChangeText={setPaymentNote}
-            placeholder="e.g. cash for last 2 sessions"
-            placeholderTextColor={COLORS.grey[600]}
-          />
-
-          <Button
-            variant="primary"
-            size="md"
-            onPress={handleSubmitPayment}
-            loading={recordPaymentMutation.isPending}
-          >
-            Record
-          </Button>
-        </View>
-      </SlideUpModal>
     </>
   );
 }
@@ -1049,14 +805,12 @@ const styles = StyleSheet.create({
   userInfo: { flex: 1 },
   userName: { color: COLORS.white, fontSize: 15, fontWeight: '700', marginBottom: 2 },
   userMeta: { color: COLORS.grey[400], fontSize: 13 },
-  userOwed: { color: COLORS.error, fontSize: 13, fontWeight: '700', marginTop: 4 },
   userRight: { alignItems: 'flex-end', gap: 4 },
   userCancelCount: { color: COLORS.warning, fontSize: 13, fontWeight: '800' },
   userCancelCountBlocked: { color: COLORS.error },
 
   expandedSection: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: COLORS.grey[800] },
   expandedHeading: { color: COLORS.grey[400], fontSize: 12, fontWeight: '600', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 8 },
-  subHeading: { color: COLORS.grey[600], fontSize: 11, fontWeight: '600', letterSpacing: 0.5, marginBottom: 4 },
   actionsRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
   unblockButton: { marginBottom: 12, alignSelf: 'flex-start' },
   noHistory: { color: COLORS.grey[600], fontSize: 13 },
@@ -1065,8 +819,4 @@ const styles = StyleSheet.create({
   historyClass: { color: COLORS.white, fontSize: 14, fontWeight: '600', marginBottom: 2 },
   historyDate: { color: COLORS.grey[400], fontSize: 12 },
   historyCancelled: { color: COLORS.grey[600], fontSize: 11, marginTop: 2 },
-  owedRowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  owedAmount: { color: COLORS.error, fontSize: 14, fontWeight: '700' },
-  paymentAmount: { color: COLORS.success, fontSize: 14, fontWeight: '700' },
-  confirmCashButton: { alignSelf: 'flex-start', marginTop: 8 },
 });

@@ -32,14 +32,15 @@ describe('PaymentStatusBadge', () => {
     expect(screen.getByText('Membership')).toBeTruthy();
   });
 
-  it('shows Cash ✓ when cash is confirmed', () => {
+  it('shows Cash for older cash bookings, paid or not', () => {
     render(<PaymentStatusBadge status="paid" method="cash" />);
-    expect(screen.getByText('Cash ✓')).toBeTruthy();
+    expect(screen.getByText('Cash')).toBeTruthy();
   });
 
-  it('shows Cash — Awaiting when cash is pending', () => {
+  it('does not chase unconfirmed cash (cash is no longer taken)', () => {
     render(<PaymentStatusBadge status="pending" method="cash" />);
-    expect(screen.getByText('Cash — Awaiting')).toBeTruthy();
+    expect(screen.getByText('Cash')).toBeTruthy();
+    expect(screen.queryByText(/Awaiting/)).toBeNull();
   });
 
   it('shows Paid for app payment', () => {

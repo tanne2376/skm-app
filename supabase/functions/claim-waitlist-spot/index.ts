@@ -7,7 +7,7 @@
 // in place rather than insert a new one.
 //
 // Body: { bookingId, paymentMethod, membershipId? }
-//   - cash:       direct update to status='confirmed', payment='cash'/'pending'
+//   - cash:       rejected (card only; older app builds may still send it)
 //   - membership: check quota, update row, insert weekly_usage
 //   - app:        create Stripe PaymentIntent, return clientSecret
 //                 (stripe-webhook flips payment_status to 'paid')
@@ -114,27 +114,9 @@ Deno.serve(async (req) => {
     return errorResponse('Kids classes are only available with a kids membership.', 403);
   }
 
-  // ─── CASH ─────────────────────────────────────────────────────────────────
+  // Card only: older app builds may still offer cash.
   if (paymentMethod === 'cash') {
-    const { data: updated, error } = await adminClient
-      .from('bookings')
-      .update({
-        status: 'confirmed',
-        payment_method: 'cash',
-        payment_status: 'pending',
-        waitlist_position: null,
-        claim_window_started_at: null,
-      })
-      .eq('id', bookingId)
-      .eq('status', 'waitlisted')
-      .select('id');
-    // class_full: enforce_session_capacity — someone took the place first.
-    if (error?.hint === 'class_full') return errorResponse('No spots available.', 409);
-    if (error) return errorResponse(error.message, 500);
-    if (!updated?.length) {
-      return errorResponse('Spot is no longer available.', 409);
-    }
-    return jsonResponse({ confirmed: true, paymentMethod: 'cash' });
+    return errorResponse('Cash payments are no longer accepted. Please pay by card, Apple Pay or Google Pay.', 400);
   }
 
   // ─── MEMBERSHIP ───────────────────────────────────────────────────────────

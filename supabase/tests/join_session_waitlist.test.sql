@@ -81,7 +81,7 @@ begin
   -- Student C piles on for good measure.
   -- ----------------------------------------------------------
   perform set_config('request.jwt.claim.sub', v_student_c::text, true);
-  v_pos_c := join_session_waitlist(v_session, 'cash');
+  v_pos_c := join_session_waitlist(v_session, 'app'); -- card only: cash is rejected
 
   if v_pos_c <> 3 then
     raise exception 'FAIL: student C expected position 3, got %', v_pos_c;
