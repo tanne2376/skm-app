@@ -137,10 +137,15 @@ update bookings
    and payment_status = 'pending'
    and payment_pending_since is null;
 
--- A released place is offered to the waitlist through the
--- promote-waitlist edge function, called with pg_net. It needs two
--- Vault secrets, set once per project (never in a migration: the repo
--- is public):
+-- Free places are offered to the waitlist through the promote-waitlist
+-- edge function, called with pg_net. Each run calls it for every
+-- upcoming class that has a free place and someone waiting: places
+-- released here, places freed when the app abandons an unpaid booking,
+-- and any earlier call that failed. promote-waitlist skips waitlisters
+-- who already hold an active offer, so repeat calls are harmless.
+--
+-- It needs two Vault secrets, set once per project (never in a
+-- migration: the repo is public):
 --   project_url       https://<ref>.supabase.co
 --   service_role_key  the project's service-role key
 -- Without them the job still releases places and logs a warning.
@@ -160,24 +165,34 @@ declare
   v_key      text;
 begin
   -- Session times are naive UK local times.
-  with released as (
-    update bookings b
-       set status = 'cancelled',
-           cancelled_at = now()
-      from class_sessions s
-     where s.id = b.session_id
-       and (s.session_date + s.start_time) > (now() at time zone 'Europe/London')
-       and b.status = 'confirmed'
-       and b.payment_method = 'app'
-       and b.payment_status = 'pending'
-       and b.payment_pending_since < now() - interval '30 minutes'
-    returning b.session_id
-  )
-  select count(*), array_agg(distinct session_id)
-    into v_count, v_sessions
-    from released;
+  update bookings b
+     set status = 'cancelled',
+         cancelled_at = now()
+    from class_sessions s
+   where s.id = b.session_id
+     and (s.session_date + s.start_time) > (now() at time zone 'Europe/London')
+     and b.status = 'confirmed'
+     and b.payment_method = 'app'
+     and b.payment_status = 'pending'
+     and b.payment_pending_since < now() - interval '30 minutes';
+  get diagnostics v_count = row_count;
 
-  if v_count > 0 then
+  select array_agg(s.id)
+    into v_sessions
+    from class_sessions s
+    join class_templates t on t.id = s.template_id
+   where not s.is_cancelled
+     and (s.session_date + s.start_time) > (now() at time zone 'Europe/London')
+     and exists (
+       select 1 from bookings w
+        where w.session_id = s.id and w.status = 'waitlisted'
+     )
+     and (
+       select count(*) from bookings c
+        where c.session_id = s.id and c.status = 'confirmed'
+     ) < coalesce(s.capacity, t.capacity);
+
+  if v_sessions is not null then
     select decrypted_secret into v_url
       from vault.decrypted_secrets where name = 'project_url';
     select decrypted_secret into v_key

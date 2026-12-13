@@ -71,7 +71,7 @@ begin
 
   insert into waivers (user_id, signer_name, emergency_contact_name, emergency_contact_phone, photo_consent, signature)
   select u, 'Signer', 'Contact', '07000000000', true, '<svg/>'
-    from unnest(array[v_student, v_victim]) u;
+    from unnest(array[v_student, v_victim, v_admin]) u;
 
   insert into class_templates (name, day_of_week, start_time, end_time, capacity, price, level)
   values ('RLS Test Template', 1, '10:00', '11:00', 10, 1500, 'general')
@@ -270,6 +270,10 @@ begin
   insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
   values (v_future2, v_student, 'confirmed', 'app', 'pending', 'pi_rls_fresh');
 
+  -- Someone is waiting for both future classes.
+  insert into bookings (session_id, student_id, status, payment_method, payment_status, waitlist_position)
+  select sid, v_admin, 'waitlisted', 'app', 'pending', 1 from unnest(array[v_future, v_future2]) sid;
+
   -- Released places are offered through promote-waitlist via pg_net.
   -- Placeholder secrets if the project has none; nothing is sent because
   -- the transaction rolls back.
@@ -293,7 +297,15 @@ begin
     select 1 from net.http_request_queue
      where convert_from(body, 'UTF8') like '%' || v_started || '%'
   ) then
-    raise exception 'FAIL 18f: waitlist offer queued for a class with nothing released';
+    raise exception 'FAIL 18f: waitlist offer queued for a class nobody is waiting for';
+  end if;
+  -- A class that already had a free place (e.g. an earlier offer that
+  -- failed to send) is offered again.
+  if not exists (
+    select 1 from net.http_request_queue
+     where convert_from(body, 'UTF8') like '%' || v_future || '%'
+  ) then
+    raise exception 'FAIL 18g: open place with a waitlist was not offered';
   end if;
 
   if (select status from bookings where stripe_payment_intent_id = 'pi_rls_stale') <> 'cancelled' then
