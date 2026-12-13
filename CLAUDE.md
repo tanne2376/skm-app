@@ -141,7 +141,19 @@ supabase/
 ## Client write rules (RLS)
 The repo is public: assume anyone can call the REST API with the anon key and their own login. Students must not write booking, payment or moderation data directly — that goes through edge functions (service role) or vetted SECURITY DEFINER functions. Guard triggers (`zz_guard_*`, migration `20261213120000_rls_hardening`) enforce what clients may change on `bookings`, `one_to_ones` and `profiles`; `supabase/tests/rls_hardening.test.sql` covers each known exploit. Run it after any RLS or trigger change.
 
-Unpaid card bookings release their place after 30 minutes (`release_unpaid_card_bookings()`, pg_cron every 10 min), which calls `promote-waitlist` through pg_net. That needs two Vault secrets per project, never committed: `project_url` and `service_role_key` (`select vault.create_secret('<value>', '<name>');`).
+Unpaid card bookings release their place after 30 minutes (`release_unpaid_card_bookings()`, pg_cron every 10 min), which calls `promote-waitlist` through pg_net. That needs two Vault secrets per project, never committed: `project_url` and `service_role_key` (`select vault.create_secret('<value>', '<name>');`). `service_role_key` must be the value edge functions see as `SUPABASE_SERVICE_ROLE_KEY`, which on this project is the **`sb_secret_…` secret key** (`npx supabase projects api-keys --reveal`), not the legacy `service_role` JWT. Secret names are unique, so to replace an existing one use `select vault.update_secret((select id from vault.secrets where name = 'service_role_key'), '<value>');`. With the legacy JWT, `isServiceRoleRequest` returns 401. To check the key works:
+```sql
+select net.http_post(
+  url     := (select decrypted_secret from vault.decrypted_secrets where name = 'project_url') || '/functions/v1/promote-waitlist',
+  headers := jsonb_build_object(
+    'Content-Type', 'application/json',
+    'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets where name = 'service_role_key'),
+    'apikey', (select decrypted_secret from vault.decrypted_secrets where name = 'service_role_key')),
+  body    := jsonb_build_object('sessionId', '00000000-0000-0000-0000-000000000000'));
+-- returns a request id; a moment later:
+select status_code, content from net._http_response where id = <request id>;
+```
+404 "Session not found" means the key works (nothing is changed); 401 means it doesn't.
 
 ## Creating test users
 1. Register via the app (Register screen) — trigger auto-creates the profile row
