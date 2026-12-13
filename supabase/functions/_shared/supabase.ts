@@ -8,6 +8,30 @@ export function createAdminClient() {
   );
 }
 
+/**
+ * True when the request carries the service-role key, i.e. it came from
+ * another edge function (`createAdminClient().functions.invoke`, which
+ * sends the key as `apikey` and as the Bearer token). Use it to lock
+ * internal-only functions deployed with verify_jwt=false.
+ */
+export function isServiceRoleRequest(req: Request): boolean {
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!serviceKey) return false;
+  const bearer = req.headers.get('Authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+  const apikey = req.headers.get('apikey') ?? '';
+  return timingSafeEqual(bearer, serviceKey) || timingSafeEqual(apikey, serviceKey);
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
 // The project's public signing keys, fetched once per worker and cached.
 const jwks = createRemoteJWKSet(
   new URL(`${Deno.env.get('SUPABASE_URL')}/auth/v1/.well-known/jwks.json`),

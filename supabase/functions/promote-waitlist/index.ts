@@ -1,4 +1,4 @@
-// JWT: ❌ (called from cancel-booking with service-role)
+// JWT: ❌ — requires the service-role key (called from cancel-booking)
 //
 // Offer a now-vacant spot to the next eligible waitlister.
 //
@@ -17,13 +17,15 @@
 // claims, or assign a fresh claim to the next eligible person.
 
 import { corsResponse, jsonResponse, errorResponse } from '../_shared/cors.ts';
-import { createAdminClient } from '../_shared/supabase.ts';
+import { createAdminClient, isServiceRoleRequest } from '../_shared/supabase.ts';
 import { notify } from '../_shared/notify.ts';
 
 const CLAIM_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return corsResponse();
+  // Internal only: invoked by cancel-booking with the service-role key.
+  if (!isServiceRoleRequest(req)) return errorResponse('Unauthorized', 401);
 
   const { sessionId } = await req.json() as { sessionId: string };
 
