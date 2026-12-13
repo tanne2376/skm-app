@@ -1,4 +1,7 @@
-import { corsHeaders, corsResponse, jsonResponse } from '../_shared/cors.ts';
+import { corsResponse, jsonResponse, errorResponse } from '../_shared/cors.ts';
+import { isServiceRoleRequest } from '../_shared/supabase.ts';
+
+// Internal only: called by _shared/notify.ts with the service-role key.
 
 interface PushPayload {
   pushToken: string;
@@ -10,6 +13,7 @@ interface PushPayload {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return corsResponse();
+  if (!isServiceRoleRequest(req)) return errorResponse('Unauthorized', 401);
 
   const payload = await req.json() as PushPayload;
 

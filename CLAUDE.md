@@ -131,10 +131,17 @@ supabase/
 | `cancel-booking` | ✅ | Refund logic + waitlist promotion trigger |
 | `create-subscription` | ✅ | Stripe recurring subscription setup (anchored to 1st of month) |
 | `cancel-subscription` | ✅ | Cancel membership at end of billing period |
-| `promote-waitlist` | ❌ | FIFO auto-charge on cancellation |
-| `send-notification` | ❌ | Expo Push API wrapper |
-| `stripe-webhook` | ❌ | Idempotent Stripe event handlers |
-| `generate-sessions` | ❌ | Cron target — generates 4 weeks of sessions |
+| `promote-waitlist` | 🔑 | Offers a freed place to the next waitlister (1-hour claim window) |
+| `send-notification` | 🔑 | Expo Push API wrapper |
+| `stripe-webhook` | ❌ | Idempotent Stripe event handlers (Stripe signature checked) |
+| `generate-sessions` | 🔑 | Cron target — generates 4 weeks of sessions (service role or admin) |
+
+🔑 = internal only: requires the service-role key (`isServiceRoleRequest` in `_shared/supabase.ts`). Every function checks auth itself (`getUserFromToken` or the service-role key), because most are deployed with verify_jwt off: the relay can't verify ES256 tokens. Keep each function's current verify_jwt setting when redeploying (`list_edge_functions` shows it; pass `--no-verify-jwt` for those that have it off).
+
+## Client write rules (RLS)
+The repo is public: assume anyone can call the REST API with the anon key and their own login. Students must not write booking, payment or moderation data directly — that goes through edge functions (service role) or vetted SECURITY DEFINER functions. Guard triggers (`zz_guard_*`, migration `20261213120000_rls_hardening`) enforce what clients may change on `bookings`, `one_to_ones` and `profiles`; `supabase/tests/rls_hardening.test.sql` covers each known exploit. Run it after any RLS or trigger change.
+
+Unpaid card bookings release their place after 30 minutes (`release_unpaid_card_bookings()`, pg_cron every 10 min), which calls `promote-waitlist` through pg_net. That needs two Vault secrets per project, never committed: `project_url` and `service_role_key` (`select vault.create_secret('<value>', '<name>');`).
 
 ## Creating test users
 1. Register via the app (Register screen) — trigger auto-creates the profile row

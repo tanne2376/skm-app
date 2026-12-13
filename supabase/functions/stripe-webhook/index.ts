@@ -45,11 +45,40 @@ Deno.serve(async (req) => {
       const { booking_type, session_id, student_id } = obj?.metadata ?? {};
 
       if (booking_type === 'class') {
-        await adminClient
+        const { data: paid, error: paidError } = await adminClient
           .from('bookings')
           .update({ payment_status: 'paid' })
           .eq('stripe_payment_intent_id', obj.id)
-          .eq('payment_status', 'pending');
+          .eq('status', 'confirmed')
+          .eq('payment_status', 'pending')
+          .select('id');
+        if (paidError) throw paidError;
+
+        if (!paid?.length) {
+          // The place was already given up (sheet closed, unpaid booking
+          // released, or an earlier attempt failed) before this payment
+          // went through: refund it rather than charge for no place.
+          // The idempotency key makes a redelivered event safe to retry.
+          const { data: released, error: releasedError } = await adminClient
+            .from('bookings')
+            .select('id')
+            .eq('stripe_payment_intent_id', obj.id)
+            .eq('status', 'cancelled')
+            .eq('payment_status', 'pending');
+          if (releasedError) throw releasedError;
+          if (released?.length) {
+            await stripe.refunds.create(
+              { payment_intent: obj.id, reason: 'requested_by_customer' },
+              { idempotencyKey: `refund-released-booking-${obj.id}` },
+            );
+            const { error: markError } = await adminClient
+              .from('bookings')
+              .update({ payment_status: 'refunded' })
+              .in('id', released.map((b: { id: string }) => b.id));
+            if (markError) throw markError;
+          }
+          return okResp();
+        }
 
         const { data: profile } = await adminClient
           .from('profiles')
