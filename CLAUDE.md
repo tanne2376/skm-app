@@ -141,6 +141,8 @@ supabase/
 ## Client write rules (RLS)
 The repo is public: assume anyone can call the REST API with the anon key and their own login. Students must not write booking, payment or moderation data directly — that goes through edge functions (service role) or vetted SECURITY DEFINER functions. Guard triggers (`zz_guard_*`, migration `20261213120000_rls_hardening`) enforce what clients may change on `bookings`, `one_to_ones` and `profiles`; `supabase/tests/rls_hardening.test.sql` covers each known exploit. Run it after any RLS or trigger change.
 
+Unpaid card bookings release their place after 30 minutes (`release_unpaid_card_bookings()`, pg_cron every 10 min), which calls `promote-waitlist` through pg_net. That needs two Vault secrets per project, never committed: `project_url` and `service_role_key` (`select vault.create_secret('<value>', '<name>');`).
+
 ## Creating test users
 1. Register via the app (Register screen) — trigger auto-creates the profile row
 2. Promote roles via Supabase SQL Editor:

@@ -49,6 +49,7 @@ declare
   v_future   uuid;
   v_future2  uuid;
   v_past     uuid;
+  v_started  uuid;  -- class that started a minute ago (UK time)
   v_used     uuid;  -- student's booking for a past class
   v_refunded uuid;  -- student's cancelled + refunded booking
   v_pending  uuid;  -- student's unpaid card booking
@@ -82,6 +83,10 @@ begin
   values (v_template, current_date + 14, '10:00', '11:00', v_teacher) returning id into v_future2;
   insert into class_sessions (template_id, session_date, start_time, end_time, teacher_id)
   values (v_template, current_date - 7, '10:00', '11:00', v_teacher) returning id into v_past;
+  insert into class_sessions (template_id, session_date, start_time, end_time, teacher_id)
+  select v_template, t::date, t::time, '23:59:59.999'::time, v_teacher
+    from (select (now() at time zone 'Europe/London') - interval '1 minute' as t) x
+  returning id into v_started;
 
   insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
   values (v_past, v_student, 'confirmed', 'app', 'paid', 'pi_rls_used') returning id into v_used;
@@ -90,7 +95,7 @@ begin
   insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
   values (v_future, v_student, 'confirmed', 'app', 'pending', 'pi_rls_pending') returning id into v_pending;
   insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
-  values (v_future, v_victim, 'confirmed', 'app', 'paid', 'pi_rls_victim') returning id into v_victim_b;
+  values (v_future, v_victim, 'confirmed', 'app', 'pending', 'pi_rls_victim') returning id into v_victim_b;
 
   insert into one_to_ones (creator_id, teacher_id, title, price, session_date, start_time, end_time)
   values (v_teacher, v_teacher, 'RLS 1-to-1', 4000, current_date + 3, '12:00', '13:00')
@@ -212,10 +217,11 @@ begin
     raise exception 'FAIL 13: student could not abandon their unpaid card booking (%)', v_r;
   end if;
 
-  -- 14. Teacher updates a booking in their own session.
+  -- 14. Teacher updates a booking in their own session (checked on the row:
+  --     an RLS-filtered update succeeds without changing anything).
   v_r := pg_temp.as_user(v_teacher, 'authenticated', format(
     $q$update bookings set payment_status = 'paid' where id = %L$q$, v_victim_b));
-  if v_r <> 'ok' then
+  if v_r <> 'ok' or (select payment_status from bookings where id = v_victim_b) <> 'paid' then
     raise exception 'FAIL 14: teacher could not update a booking in their session (%)', v_r;
   end if;
 
@@ -257,12 +263,38 @@ begin
   values (v_future2, v_victim, 'confirmed', 'app', 'pending', 'pi_rls_stale');
   insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
   values (v_past, v_victim, 'confirmed', 'app', 'pending', 'pi_rls_old');
+  insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
+  values (v_started, v_victim, 'confirmed', 'app', 'pending', 'pi_rls_started');
   update bookings set payment_pending_since = now() - interval '31 minutes'
-   where stripe_payment_intent_id in ('pi_rls_stale', 'pi_rls_old');
+   where stripe_payment_intent_id in ('pi_rls_stale', 'pi_rls_old', 'pi_rls_started');
   insert into bookings (session_id, student_id, status, payment_method, payment_status, stripe_payment_intent_id)
   values (v_future2, v_student, 'confirmed', 'app', 'pending', 'pi_rls_fresh');
 
+  -- Released places are offered through promote-waitlist via pg_net.
+  -- Placeholder secrets if the project has none; nothing is sent because
+  -- the transaction rolls back.
+  if not exists (select 1 from vault.secrets where name = 'project_url') then
+    perform vault.create_secret('https://example.invalid', 'project_url');
+  end if;
+  if not exists (select 1 from vault.secrets where name = 'service_role_key') then
+    perform vault.create_secret('test-key', 'service_role_key');
+  end if;
+
   perform release_unpaid_card_bookings();
+
+  if not exists (
+    select 1 from net.http_request_queue
+     where url like '%/functions/v1/promote-waitlist'
+       and convert_from(body, 'UTF8') like '%' || v_future2 || '%'
+  ) then
+    raise exception 'FAIL 18e: released place was not offered to the waitlist';
+  end if;
+  if exists (
+    select 1 from net.http_request_queue
+     where convert_from(body, 'UTF8') like '%' || v_started || '%'
+  ) then
+    raise exception 'FAIL 18f: waitlist offer queued for a class with nothing released';
+  end if;
 
   if (select status from bookings where stripe_payment_intent_id = 'pi_rls_stale') <> 'cancelled' then
     raise exception 'FAIL 18: stale unpaid booking was not released';
@@ -272,6 +304,9 @@ begin
   end if;
   if (select status from bookings where stripe_payment_intent_id = 'pi_rls_old') <> 'confirmed' then
     raise exception 'FAIL 18c: a booking for a past class was changed';
+  end if;
+  if (select status from bookings where stripe_payment_intent_id = 'pi_rls_started') <> 'confirmed' then
+    raise exception 'FAIL 18d: a booking for a class that already started today was changed';
   end if;
 
   raise notice 'PASS: rls_hardening';

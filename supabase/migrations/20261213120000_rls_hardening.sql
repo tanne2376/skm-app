@@ -128,6 +128,24 @@ create trigger bookings_track_payment_pending
   before insert or update on bookings
   for each row execute function track_booking_payment_pending();
 
+-- Unpaid card bookings that already exist get the same window, counted
+-- from deployment.
+update bookings
+   set payment_pending_since = now()
+ where status = 'confirmed'
+   and payment_method = 'app'
+   and payment_status = 'pending'
+   and payment_pending_since is null;
+
+-- A released place is offered to the waitlist through the
+-- promote-waitlist edge function, called with pg_net. It needs two
+-- Vault secrets, set once per project (never in a migration: the repo
+-- is public):
+--   project_url       https://<ref>.supabase.co
+--   service_role_key  the project's service-role key
+-- Without them the job still releases places and logs a warning.
+create extension if not exists pg_net with schema extensions;
+
 create or replace function release_unpaid_card_bookings()
 returns integer
 language plpgsql
@@ -135,19 +153,53 @@ security definer
 set search_path = public
 as $$
 declare
-  v_count integer;
+  v_count    integer;
+  v_sessions uuid[];
+  v_session  uuid;
+  v_url      text;
+  v_key      text;
 begin
-  update bookings b
-     set status = 'cancelled',
-         cancelled_at = now()
-    from class_sessions s
-   where s.id = b.session_id
-     and s.session_date >= current_date
-     and b.status = 'confirmed'
-     and b.payment_method = 'app'
-     and b.payment_status = 'pending'
-     and b.payment_pending_since < now() - interval '30 minutes';
-  get diagnostics v_count = row_count;
+  -- Session times are naive UK local times.
+  with released as (
+    update bookings b
+       set status = 'cancelled',
+           cancelled_at = now()
+      from class_sessions s
+     where s.id = b.session_id
+       and (s.session_date + s.start_time) > (now() at time zone 'Europe/London')
+       and b.status = 'confirmed'
+       and b.payment_method = 'app'
+       and b.payment_status = 'pending'
+       and b.payment_pending_since < now() - interval '30 minutes'
+    returning b.session_id
+  )
+  select count(*), array_agg(distinct session_id)
+    into v_count, v_sessions
+    from released;
+
+  if v_count > 0 then
+    select decrypted_secret into v_url
+      from vault.decrypted_secrets where name = 'project_url';
+    select decrypted_secret into v_key
+      from vault.decrypted_secrets where name = 'service_role_key';
+
+    if v_url is null or v_key is null then
+      raise warning 'release_unpaid_card_bookings: Vault secrets project_url / service_role_key not set; waitlists not offered';
+    else
+      foreach v_session in array v_sessions loop
+        perform net.http_post(
+          url     := v_url || '/functions/v1/promote-waitlist',
+          headers := jsonb_build_object(
+            'Content-Type', 'application/json',
+            'Authorization', 'Bearer ' || v_key,
+            'apikey', v_key
+          ),
+          body    := jsonb_build_object('sessionId', v_session)
+        );
+      end loop;
+    end if;
+  end if;
+
   return v_count;
 end;
 $$;
